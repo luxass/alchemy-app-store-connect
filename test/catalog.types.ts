@@ -2,6 +2,15 @@ import * as Apple from '@luxass/alchemy-app-store-connect';
 
 // Type-only regression cases. Compiled by pnpm check, never deployed.
 export function checkBindings() {
+  Apple.Webhook('Hook', { id: '123', enabled: false });
+  Apple.Resources.BetaGroup('External', { appId: '123', name: 'External testers' });
+  Apple.Device('Test', { name: 'Test device', platform: 'IOS', udid: 'device-id' });
+  // @ts-expect-error A new TestFlight group needs a parent app.
+  Apple.Resources.BetaGroup('External', { name: 'External' });
+  // @ts-expect-error A created device must have a UDID.
+  Apple.Device('Test', { name: 'Test device', platform: 'IOS' });
+  // @ts-expect-error Unknown flat attribute.
+  Apple.Webhook('Hook', { id: '123', unsupported: true });
   Apple.Resources.Webhook('Hook', {
     id: '123', update: { attributes: { enabled: true } }, select: ['name'],
   });

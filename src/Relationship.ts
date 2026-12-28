@@ -1,12 +1,12 @@
 import { isResolved } from 'alchemy/Diff';
 import type { ProviderService } from 'alchemy/Provider';
-import { Resource, type ResourceClass } from 'alchemy/Resource';
+import type { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { run } from './lifecycle.js';
 import type { AppleClient } from './client.js';
-import type { Providers } from './index.js';
+import type { Providers } from './Providers.js';
 import type { Operations } from './operations.js';
-import { routes } from './routes.js';
+import { relationshipBindings } from './catalog.js';
 
 type Verb = 'createToManyRelationship' | 'deleteToManyRelationship'
   | 'replaceToManyRelationship' | 'updateToOneRelationship';
@@ -18,8 +18,9 @@ type Mode<K> = K extends `${string}_createToManyRelationship` ? 'add'
 
 type Link = { type: string; id: string };
 type Props = { id: string; mode: Mode<Mutation>; data: Link | Link[] };
-type State = { id: string; observed: Link[] | Link | null } | { id: string; writeOnly: Props };
+export type RelationshipState = { id: string; observed: Link[] | Link | null } | { id: string; writeOnly: Props };
 
+type State = RelationshipState;
 type Relationship<N extends Name, P extends Props> = Resource<
   `AppStoreConnect.Relationship.${N}`, P, State, never, Providers
 >;
@@ -41,37 +42,6 @@ type RouteGroup = {
   list?: boolean;
   writes: Partial<Record<Props['mode'], Mutation>>;
 };
-
-function relationshipRoutes() {
-  const groups = new Map<string, RouteGroup>();
-  for (const [operation, [method, path]] of Object.entries(routes)) {
-    if (!path.includes('/relationships/')) continue;
-    const name = operation.slice(0, operation.lastIndexOf('_')) as Name;
-    const many = operation.endsWith('ToManyRelationship');
-    const group: RouteGroup = groups.get(path) ?? { name, path, many, writes: {} };
-    groups.set(path, group);
-    if (method === 'GET') {
-      if (many) group.list = true;
-      else group.read = operation as RouteGroup['read'];
-    } else if (method === 'POST' || method === 'DELETE' || method === 'PATCH') {
-      const mode = method === 'POST' ? 'add' : method === 'DELETE' ? 'remove' : 'replace';
-      group.writes[mode] = operation as Mutation;
-    }
-  }
-  return [...groups.values()].filter(group => Object.keys(group.writes).length);
-}
-
-const groups = relationshipRoutes();
-
-/**
- * `replace` sets the entire relationship, preserving array order. `add` and
- * `remove` enforce membership only for the supplied identifiers.
- */
-export const Relationships = Object.fromEntries(groups.map(({ name }) => [name,
-  Resource<Relationship<Name, Props>>(`AppStoreConnect.Relationship.${name}`, {
-    defaultRemovalPolicy: 'retain',
-  }),
-])) as { [N in Name]: ResourceClass<Relationship<N, RelationshipProps<N>>> };
 
 function checkId(id: string) {
   if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') {
@@ -125,7 +95,8 @@ function pending({ mode, data }: Props, state?: State) {
   return delta.length ? delta : undefined;
 }
 
-function relationshipProvider(group: RouteGroup, client: AppleClient) {
+export function relationshipLifecycle(name: Name, client: AppleClient) {
+  const group: RouteGroup = relationshipBindings[name];
   async function read(id: string, output?: State): Promise<State | undefined> {
     checkId(id);
     if (group.list) {
@@ -174,10 +145,4 @@ function relationshipProvider(group: RouteGroup, client: AppleClient) {
     // Stack removal relinquishes management, even with a removal policy override.
     delete: () => Effect.void,
   } satisfies ProviderService<Relationship<Name, Props>>;
-}
-
-export function relationshipProviders(client: AppleClient): Record<string, ProviderService> {
-  return Object.fromEntries(groups.map(group => [
-    Relationships[group.name].Type, relationshipProvider(group, client),
-  ]));
 }

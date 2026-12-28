@@ -1,12 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
-import type { ProviderService } from 'alchemy/Provider';
-import { Resource, type ResourceClass } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { catalog } from './catalog.js';
 import { AppleHttpError, type AppleClient, type OperationId, type RequestFor } from './client.js';
-import type { Providers } from './index.js';
+import { normalizeProps, type NativeProps } from './native-inputs.js';
 import type { Schemas } from './operations.js';
 import { run } from './lifecycle.js';
 
@@ -25,7 +23,7 @@ type Attributes<K extends Name> = Schemas[K] extends { attributes?: infer A } ? 
 type Selection<K extends Name> = Catalog[K] extends { get: OperationId }
   ? { select?: Array<Exclude<keyof Attributes<K>, 'demoAccountPassword' | 'secret'>> }
   : { select?: never };
-export type InstanceProps<K extends Name> = Target<Catalog[K]> & Changes<Catalog[K]> & Selection<K>;
+export type InstanceProps<K extends Name> = (Target<Catalog[K]> & Changes<Catalog[K]> | NativeProps<K>) & Selection<K>;
 
 interface State {
   id: string;
@@ -35,25 +33,24 @@ interface State {
   observed: Record<string, unknown>;
 }
 
-type Instance<K extends Name> = Resource<
-  `AppStoreConnect.Resource.${K}`, InstanceProps<K>,
-  Omit<State, 'observed'> & { observed: Partial<Attributes<K>> }, never, Providers,
-  Catalog[K] extends { get: OperationId } ? { id: string } & Selection<K> : never
->;
-type Resources = { [K in Name]: ResourceClass<Instance<K>> };
-
-/** A named class for each Apple instance with persistent state. */
-export const Resources = Object.fromEntries(Object.keys(catalog).map(name => [name,
-  Resource<Resource>(`AppStoreConnect.Resource.${name}`, { defaultRemovalPolicy: 'retain' }),
-])) as unknown as Resources;
+export type InstanceAttributes<K extends Name> = Omit<State, 'observed'> & { observed: Partial<Attributes<K>> };
+export type InstanceLookup<K extends Name> = Catalog[K] extends { get: OperationId }
+  ? { id: string } & Selection<K> : never;
 
 type Binding = { type: string; get?: OperationId; create?: OperationId; update?: OperationId; delete?: OperationId };
-type Props = {
-  id?: string;
-  select?: string[];
-  create?: { data: { type: string } };
-  update?: { attributes?: Record<string, unknown>; relationships?: object; included?: unknown[] };
-};
+type Props = ReturnType<typeof normalizeProps>;
+
+// Flat declarations use the same field on POST and PATCH. Compare only the
+// creation-only part for identity; explicit create documents stay immutable.
+function initialization(raw: object, props: Props) {
+  if (!props.create || 'create' in raw) return props.create;
+  const { attributes, ...data } = props.create.data;
+  return {
+    ...props.create,
+    data: { ...data, attributes: Object.fromEntries(Object.entries(attributes ?? {})
+      .filter(([key]) => !Object.hasOwn(props.update?.attributes ?? {}, key))) },
+  };
+}
 
 function state(binding: Binding, props: Props, response: unknown, expected?: string): State {
   const { data } = response as { data?: { id: string; type: string; attributes?: Record<string, unknown> } };
@@ -71,7 +68,13 @@ function state(binding: Binding, props: Props, response: unknown, expected?: str
 
 // Creation and adoption are deliberately distinct. Never guess which Apple
 // object to adopt from a display name, or silently move a logical ID.
-function validate(binding: Binding, news: Props, olds?: Props, output?: State) {
+type Inputs = { news: object; olds?: object; output?: State };
+
+function validate(name: Name, input: Inputs) {
+  const binding: Binding = catalog[name];
+  const output = input.output;
+  const news = normalizeProps(name, input.news);
+  const olds = input.olds && normalizeProps(name, input.olds);
   const validId = typeof news.id === 'string' && news.id.trim() && news.id !== '.' && news.id !== '..';
   if (news.id !== undefined ? !validId || news.create !== undefined : !news.create || !binding.create) {
     throw new Error(`Supply exactly one supported target for ${binding.type}: id or create`);
@@ -81,9 +84,12 @@ function validate(binding: Binding, news: Props, olds?: Props, output?: State) {
   if (output && (output.type !== binding.type || (news.id && news.id !== output.id))) {
     throw new Error(`Cannot change the pinned ${binding.type} ID`);
   }
-  if (olds && (olds.id !== news.id || !isDeepStrictEqual(olds.create, news.create))) {
-    throw new Error('The id and create document are immutable. Use update for changes.');
+  if (input.olds && olds && (olds.id !== news.id || !isDeepStrictEqual(
+    initialization(input.olds, olds), initialization(input.news, news),
+  ))) {
+    throw new Error('The id and creation-only fields are immutable. Use update for changes.');
   }
+  return { news, olds, output };
 }
 
 function needsPatch(props: Props, olds: Props | undefined, output: State) {
@@ -93,9 +99,8 @@ function needsPatch(props: Props, olds: Props | undefined, output: State) {
     Object.hasOwn(output.observed, key) && !isDeepStrictEqual(output.observed[key], value));
 }
 
-type RuntimeInstance = Resource<string, Props, State, never, Providers, { id: string; select?: string[] }>;
-
-function instanceProvider(binding: Binding, client: AppleClient): ProviderService<RuntimeInstance> {
+export function instanceLifecycle(name: Name, client: AppleClient) {
+  const binding: Binding = catalog[name];
   const { type, get, create, update, delete: remove } = binding;
   async function fetchRecord(id: string, props: Props) {
     if (!get) return { type, id, observed: {} };
@@ -108,10 +113,11 @@ function instanceProvider(binding: Binding, client: AppleClient): ProviderServic
   }
 
   return {
-    stables: ['id'],
-    list: () => Effect.succeed([]),
-    lookup: get ? props => run(() => fetchRecord(props.id, props)) : undefined,
-    read: ({ olds, output }) => run(async () => {
+    stables: ['id' as const],
+    lookup: get ? (props: { id: string; select?: string[] }) => run(() => fetchRecord(props.id, props)) : undefined,
+    read: (input: { olds: object; output?: State }) => run(async () => {
+      const output = input.output;
+      const olds = normalizeProps(name, input.olds);
       const id = output?.id ?? olds.id;
       if (!id) return undefined;
       const record = await fetchRecord(id, olds);
@@ -119,9 +125,9 @@ function instanceProvider(binding: Binding, client: AppleClient): ProviderServic
       if (!record && output) throw new Error(`Pinned ${type} disappeared; review before recreating`);
       return record && !output && (update || remove) ? Unowned(record) : record;
     }),
-    diff: ({ news, olds, output }) => run(async () => {
-      if (!isResolved<Props>(news)) return;
-      validate(binding, news, olds, output);
+    diff: (input: Inputs) => run(async () => {
+      if (!isResolved(input.news)) return;
+      const { news, olds, output } = validate(name, input);
       if (!output) return;
       // Alchemy may supply stored state instead of performing a refresh.
       const current = get && (news.update || news.select) ? await fetchRecord(output.id, news) : output;
@@ -130,14 +136,15 @@ function instanceProvider(binding: Binding, client: AppleClient): ProviderServic
         || !isDeepStrictEqual(current.observed, output.observed) || needsPatch(news, olds, current);
       return { action: changed ? 'update' as const : 'noop' as const };
     }),
-    reconcile: ({ news, olds, output }) => run(async () => {
-      validate(binding, news, olds, output);
+    reconcile: (input: Inputs) => run(async () => {
+      const { news, olds, output } = validate(name, input);
       let current: State | undefined = output;
       if (!current) {
         if (news.id) throw new Error(`Review and adopt the existing ${type} first`);
         if (!create) throw new Error(`Apple cannot create ${type}`);
         if (olds) throw new Error(`Cannot safely replay a ${type} create without its Apple ID; check Apple first`);
         current = state(binding, news, await client.call(create, { body: news.create } as RequestFor<typeof create>));
+        if (!('create' in input.news)) return current;
       }
       if (get && output && (news.select || news.update || olds?.select)) {
         const live = await fetchRecord(current.id, news);
@@ -152,7 +159,7 @@ function instanceProvider(binding: Binding, client: AppleClient): ProviderServic
       }
       return current;
     }),
-    delete: ({ output }) => run(async () => {
+    delete: ({ output }: { output: State }) => run(async () => {
       if (!remove || output.type !== type) throw new Error(`Cannot delete ${type}; use retain`);
       try {
         await client.call(remove, { path: { id: output.id } });
@@ -161,10 +168,4 @@ function instanceProvider(binding: Binding, client: AppleClient): ProviderServic
       }
     }),
   };
-}
-
-export function instanceProviders(client: AppleClient) {
-  return Object.fromEntries(Object.entries(catalog).map(([name, binding]) => [
-    `AppStoreConnect.Resource.${name}`, instanceProvider(binding, client),
-  ]));
 }

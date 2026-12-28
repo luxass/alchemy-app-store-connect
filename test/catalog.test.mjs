@@ -12,7 +12,7 @@ import * as Apple from '@luxass/alchemy-app-store-connect';
 import { AppleHttpError } from '@luxass/alchemy-app-store-connect/client';
 import { catalog } from '../dist/catalog.js';
 import { routes } from '../dist/routes.js';
-import { instanceProviders } from '../dist/resources.js';
+import { instanceLifecycle } from '../dist/Instance.js';
 
 const credentials = {
   issuerId: 'issuer', keyId: 'key',
@@ -38,7 +38,12 @@ test('every operation has an Alchemy binding and every resource class resolves t
       }
     }
   }
-  for (const resource of Object.values(Apple.Resources)) assert(collection.get(resource.Type));
+  for (const [name, resource] of Object.entries(Apple.Resources)) {
+    assert(collection.get(resource.Type));
+    assert.equal(resource.Type, 'AppStoreConnect.Resource.' + name);
+    if (Apple[name].Type !== 'AppStoreConnect.' + name) assert.equal(Apple[name], resource);
+  }
+  assert.equal(Object.keys(collection.providers).length, 9 + 199 + 56 + 851);
 });
 
 test('all generated Alchemy runners dispatch the bound Apple operation', async t => {
@@ -81,7 +86,7 @@ test('every instance binding dispatches its supported lifecycle operations and p
       if (operation === remove) return;
       return { data: { id: '123', type, attributes: { demoAccountPassword: 'never persist' } } };
     } };
-    const provider = instanceProviders(client)[Apple.Resources[name].Type];
+    const provider = instanceLifecycle(name, client);
     const props = create ? { create: { data: { type } } } : { id: '123' };
     let output;
     if (create) {
@@ -116,7 +121,7 @@ test('instance drift compares managed fields only and a missing ID is not a crea
   const client = { async call() {
     return { data: { type: 'betaGroups', id: '123', attributes: { feedbackEnabled: true, name: 'External' } } };
   } };
-  const provider = instanceProviders(client)[Apple.Resources.BetaGroup.Type];
+  const provider = instanceLifecycle('BetaGroup', client);
   const lookedUp = await run(provider.lookup({ id: '123', select: ['name'] }));
   assert.deepEqual(lookedUp.observed, { name: 'External' });
   const output = await run(provider.read({ olds: props }));
@@ -143,8 +148,8 @@ test('adoption pins the instance, detects later remote drift and leaves undeclar
     const stack = yield* Stack.make({
       name: 'Catalog', state: inMemoryState(), providers: Apple.providers(credentials),
     })(Effect.gen(function* () {
-      const hook = yield* Apple.Resources.Webhook('Hook', {
-        id: '123', update: { attributes: { enabled: true } }, select: ['name'],
+      const hook = yield* Apple.Webhook('Hook', {
+        id: '123', enabled: true, select: ['name'],
       });
       return { name: hook.observed.name };
     }));

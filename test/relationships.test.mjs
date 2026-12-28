@@ -3,22 +3,22 @@ import { generateKeyPairSync } from 'node:crypto';
 import test from 'node:test';
 import { Effect } from 'effect';
 import { AppleClient } from '../dist/client.js';
-import { Relationships, relationshipProviders } from '../dist/relationships.js';
+import { Relationships } from '@luxass/alchemy-app-store-connect';
+import { relationshipLifecycle as provider } from '../dist/Relationship.js';
 import { routes } from '../dist/routes.js';
 
 const run = Effect.runPromise;
-const provider = (name, client) => relationshipProviders(client)[Relationships[name].Type];
 const app = id => ({ type: 'apps', id });
 
 test('all 56 mutable paths have one provider each, dispatching all 78 writes', async () => {
   const writes = [];
-  const providers = relationshipProviders({
+  const client = {
     list: async () => [app('existing')],
     call: async (operation, input) => {
       if (routes[operation][0] === 'GET') return { data: null };
       writes.push([operation, input]);
     },
-  });
+  };
   const paths = new Map();
   for (const [operation, [method, path]] of Object.entries(routes)) {
     if (!path.includes('/relationships/') || method === 'GET') continue;
@@ -27,7 +27,7 @@ test('all 56 mutable paths have one provider each, dispatching all 78 writes', a
     paths.set(path, name);
     const type = `AppStoreConnect.Relationship.${name}`;
     assert.equal(Relationships[name].Type, type);
-    const service = providers[type];
+    const service = provider(name, client);
     const mode = { PATCH: 'replace', POST: 'add', DELETE: 'remove' }[method];
     const link = app(mode === 'remove' ? 'existing' : 'new');
     const data = operation.endsWith('ToManyRelationship') ? [link] : link;
@@ -43,7 +43,6 @@ test('all 56 mutable paths have one provider each, dispatching all 78 writes', a
   assert.equal(writes.length, 78);
   assert.equal(paths.size, 56);
   assert.deepEqual(Object.keys(Relationships).sort(), [...paths.values()].sort());
-  assert.equal(Object.keys(providers).length, paths.size);
 });
 
 test('membership reads all pages and never removes omitted or unrelated testers', async () => {

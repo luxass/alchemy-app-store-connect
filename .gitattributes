@@ -1,0 +1,12 @@
+# Keep review focused on the generators and hand-written lifecycles.
+/src/Resources/*.ts linguist-generated=true
+/src/Relationships/*.ts linguist-generated=true
+/src/Actions.ts linguist-generated=true
+/src/Queries.ts linguist-generated=true
+/src/Providers.ts linguist-generated=true
+/src/catalog.ts linguist-generated=true
+/src/native-fields.ts linguist-generated=true
+/src/operations.ts linguist-generated=true
+/src/routes.ts linguist-generated=true
+/src/generated.ts linguist-generated=true
+/COVERAGE.md linguist-generated=true

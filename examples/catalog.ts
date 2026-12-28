@@ -8,21 +8,21 @@ export default Alchemy.Stack(
   { providers: Apple.providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
     const app = Apple.Queries.apps_getInstance.lookup({ path: { id: '123' } });
-    const group = yield* Apple.Resources.BetaGroup('Beta', {
-      create: {
-        data: {
-          type: 'betaGroups',
-          attributes: { name: 'External' },
-          relationships: { app: { data: { type: 'apps', id: app.result.data.id } } },
-        },
-      },
+    const group = yield* Apple.BetaGroup('Beta', {
+      appId: app.result.data.id,
+      name: 'External',
     });
-    yield* Apple.Relationships.betaGroups_betaTesters('Members', {
+    const hook = yield* Apple.Webhook('Notifications', {
+      id: '789',
+      enabled: true,
+      select: ['name'],
+    });
+    yield* Apple.BetaGroupsBetaTesters('Members', {
       id: group.id,
       mode: 'add',
       data: [{ type: 'betaTesters', id: '456' }],
     });
-    return { groupId: group.id };
+    return { groupId: group.id, webhookName: hook.observed.name };
   }),
 );
 

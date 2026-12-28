@@ -29,11 +29,19 @@ type Binding = {
   getById: boolean;
 };
 
+type AttributeKey<K extends keyof ResourceProps> = (typeof bindings)[K]['fields'][number]
+  | (K extends 'App' ? 'bundleId' : never);
+
+/** Apple may omit unset attributes in a response. Parent IDs are relationships. */
+export type AppleAttributes<K extends keyof ResourceProps> = Omit<AppleState, 'attributes'> & {
+  attributes: Partial<Pick<ResourceProps[K], AttributeKey<K> & keyof ResourceProps[K]>>;
+};
+
 export interface AppleState extends AppleRecord {
   parentId?: string;
 }
 
-class AppleProviderError extends Data.TaggedError('AppleProviderError')<{ message: string }> {}
+export class AppleProviderError extends Data.TaggedError('AppleProviderError')<{ message: string }> {}
 
 export function run<T>(operation: () => Promise<T>) {
   return Effect.tryPromise({
