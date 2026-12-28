@@ -1,0 +1,21 @@
+import * as Apple from '@luxass/alchemy-app-store-connect';
+
+// Type-only regression cases. Compiled by pnpm check, never deployed.
+export function checkBindings() {
+  Apple.Resources.Webhook('Hook', {
+    id: '123', update: { attributes: { enabled: true } }, select: ['name'],
+  });
+  Apple.Resources.Actor.lookup({ id: '123', select: ['actorType'] });
+  // @ts-expect-error App Store Connect does not expose app creation.
+  Apple.Resources.App('App', { create: { data: { type: 'apps' } } });
+  // @ts-expect-error A read-only record has no update contract.
+  Apple.Resources.Actor('Actor', { id: '123', update: {} });
+  // @ts-expect-error Select only attributes of this Apple record.
+  Apple.Resources.Actor.lookup({ id: '123', select: ['publicLinkEnabled'] });
+  // @ts-expect-error TestFlight membership has no replace operation.
+  Apple.Relationships.betaGroups_betaTesters('Members', { id: '123', mode: 'replace', data: [] });
+  // @ts-expect-error GET is never a mutation action.
+  Apple.Actions.apps_getInstance('App', { path: { id: '123' } });
+  // @ts-expect-error A lookup cannot send a mutation.
+  Apple.Queries.apps_updateInstance.lookup({});
+}

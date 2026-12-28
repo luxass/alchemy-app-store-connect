@@ -48,7 +48,70 @@ export default Alchemy.Stack(
 
 See [the type-checked example](examples/alchemy.run.ts). To check your credentials without writing to Apple, start with `App.lookup` and return `{ appId: app.id }` instead of declaring the group. Run a plan in your Alchemy project before deploying. A deployment with the group declaration can create a real TestFlight group.
 
-## Supported resources
+## Public API coverage
+
+The [coverage matrix](COVERAGE.md) maps all **1,342 operations** in Apple's public App Store Connect API 4.6.1 to Alchemy. This is contract and dispatch coverage, not live verification. The bindings do not bypass Apple permissions or automate multi-step tasks such as signing, uploading an asset to a separate URL or submitting an entire release.
+
+| Alchemy API | Count | Use it for |
+| --- | ---: | --- |
+| `Apple.Resources` | 199 | Named records: 166 have at least one mutation and 33 are read-only. |
+| `Apple.Relationships` | 56 | Manage membership, ordering or a link between records. |
+| `Apple.Queries` | 851 | Use any public GET as a read-only lookup. |
+| `Apple.Actions` | 491 | Explicitly run any public POST, PATCH or DELETE on apply. |
+
+These counts overlap. A resource can use several operations. Lookups and actions also expose those same operations individually. The nine convenience resources below offer shorter inputs for common cases. Do not manage one Apple record from two declarations.
+
+### Manage a record
+
+Use `id` to adopt an existing record, or supply `create` with Apple's JSON:API request body to make a new one. The provider does not search for a matching name before a catalog create. Treat `create` as immutable initialization data. Use `update` to manage PATCH fields. Alchemy supplies the record type and ID. `select` reads additional attributes into `observed` without managing their values.
+
+```ts
+const hook = yield* Apple.Resources.Webhook('Notifications', {
+  id: '123',
+  update: { attributes: { enabled: true } },
+  select: ['name'],
+});
+```
+
+The catalog includes 181 records with a direct GET. For the other 18, Apple exposes no direct read by ID. The provider tracks the ID and declared updates but cannot verify the record or detect remote changes. Even with GET, it can compare only the fields Apple returns. Use relationship resources for membership changes. If a create fails after Apple accepts it, inspect the account and adopt the resulting ID before retrying.
+
+### Look up data and manage relationships
+
+```ts
+const app = Apple.Queries.apps_getInstance.lookup({ path: { id: '123' } });
+const group = yield* Apple.Resources.BetaGroup('Beta', {
+  create: { data: {
+    type: 'betaGroups', attributes: { name: 'External' },
+    relationships: { app: { data: { type: 'apps', id: app.result.data.id } } },
+  } },
+});
+yield* Apple.Relationships.betaGroups_betaTesters('Members', {
+  id: group.id, mode: 'add', data: [{ type: 'betaTesters', id: '456' }],
+});
+```
+
+`add` and `remove` target only the specified members. Omitting a previously added member does not remove it. `replace` sets the entire relationship, including order. Only modes supported by the endpoint are available. For 16 write-only relationships, the provider compares the last input rather than reading Apple. Removing a relationship declaration never unlinks records.
+
+### Run an explicit action
+
+```ts
+yield* Apple.Actions.webhookPings_createInstance('Ping', {
+  body: { data: {
+    type: 'webhookPings',
+    relationships: { webhook: { data: { type: 'webhooks', id: '123' } } },
+  } },
+});
+```
+
+Actions run on the first apply, when their inputs change or when forced. They do not undo their effects on destroy. Keep irreversible actions such as review submissions and deletions in a separate, manually approved stack. Alchemy may persist inputs and outputs. Protect your state, and avoid passing plaintext passwords or webhook secrets through resource props or actions.
+
+### Call Apple directly
+
+The `@luxass/alchemy-app-store-connect/client` entry point exports `AppleClient`, `Operations`, `Schemas`, `RequestFor` and `ResponseFor`. Use `client.call('apps_getInstance', { path: { id: '123' } })` to retrieve one response including its JSON:API metadata. Calls and query lookups return one page, not an aggregated list. The optional third argument selects a response media type. CSV and gzip responses return `Uint8Array`.
+
+See the [type-checked catalog example](examples/catalog.ts) for a complete stack.
+
+## Convenience resources
 
 | Resource | First match | Scope |
 | --- | --- | --- |
@@ -76,4 +139,4 @@ All resources default to `retain`. Removing a declaration or destroying a stack 
 
 Download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) and extract `openapi.oas.json`. Run `pnpm generate /path/to/openapi.oas.json`. The generator checks the SHA-256 digest of the 4.6.1 snapshot before it reads the schema.
 
-For a new version, verify the archive source, update the digest and version in [the generator](scripts/generate.mjs), and review the generated diff. The generator selects supported scalar fields and checks their request and response types. Discovery keys, adoption and deletion rules live in [the lifecycle implementation](src/lifecycle.ts), not in OpenAPI.
+For a new version, verify the archive source, update the digest and version in [the generator](scripts/generate.mjs), and review the generated diff. The generator emits request and response types, routes, instance bindings, convenience inputs and the coverage matrix. Run `APPLE_OPENAPI_FILE=/path/to/openapi.oas.json pnpm test` to compare the operation table with Apple's archive. Without the file, the offline tests still exercise every generated route and Alchemy binding. The contract tests use synthetic requests to verify dispatch, not production-valid payloads for every Apple workflow.

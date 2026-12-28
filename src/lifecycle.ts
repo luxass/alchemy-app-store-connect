@@ -35,7 +35,7 @@ export interface AppleState extends AppleRecord {
 
 class AppleProviderError extends Data.TaggedError('AppleProviderError')<{ message: string }> {}
 
-function run<T>(operation: () => Promise<T>) {
+export function run<T>(operation: () => Promise<T>) {
   return Effect.tryPromise({
     try: operation,
     catch: error => new AppleProviderError({

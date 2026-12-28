@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateOperations } from './operations.mjs';
+import { generateCatalog } from './catalog.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -9,7 +10,7 @@ assert.equal(createHash('sha256').update(raw).digest('hex'),
   'ba2ab338aa3ecb68948aefa5514d56d22df933422b9d8b5b25f17569e0d3e259');
 const spec = JSON.parse(raw);
 const { components: { schemas }, paths } = spec;
-generateOperations(spec);
+generateCatalog(spec, generateOperations(spec));
 
 // Only expose scalar fields we can read back. A PATCH field alone does not
 // imply it is safe to manage (for example changing an app's bundle ID).

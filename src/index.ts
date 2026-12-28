@@ -1,10 +1,17 @@
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
-import { Layer } from 'effect';
+import { Effect, Layer } from 'effect';
 import { AppleClient, type AppleCredentials } from './client.js';
 import type { bindings, ResourceProps } from './generated.js';
 import { lifecycle, type AppleState } from './lifecycle.js';
+import { AppleApi, queryProviders } from './operation-bindings.js';
+import { instanceProviders } from './resources.js';
+import { relationshipProviders } from './relationships.js';
 
+export { Actions, Queries } from './operation-bindings.js';
+export { Resources, type InstanceProps } from './resources.js';
+export { Relationships, type RelationshipProps } from './relationships.js';
+export type { OperationId, RequestFor, ResponseFor, Schemas } from './client.js';
 export type * from './generated.js';
 export type { AppleCredentials, AppleState };
 
@@ -60,10 +67,16 @@ function environmentCredentials(): AppleCredentials {
 export function providers(credentials?: AppleCredentials) {
   return Layer.suspend(() => {
     const client = new AppleClient(credentials ?? environmentCredentials());
-    return Layer.effect(Providers, Provider.collection([
+    const collection = Provider.collection([
       App, BundleId, BundleIdCapability, BetaGroup, AppInfoLocalization,
       AppStoreVersion, AppStoreVersionLocalization, SubscriptionGroup, Subscription,
-    ])).pipe(Layer.provide([
+    ]).pipe(Effect.map(service => {
+      // Provider.collection's get() closes over this same map. Register the
+      // generated families without building a thousand individual layers.
+      Object.assign(service.providers, instanceProviders(client), relationshipProviders(client), queryProviders(client));
+      return service;
+    }));
+    const resources = Layer.effect(Providers, collection).pipe(Layer.provide([
       Provider.succeed(App, lifecycle('App', client)),
       Provider.succeed(BundleId, lifecycle('BundleId', client)),
       Provider.succeed(BundleIdCapability, lifecycle('BundleIdCapability', client)),
@@ -74,5 +87,6 @@ export function providers(credentials?: AppleCredentials) {
       Provider.succeed(SubscriptionGroup, lifecycle('SubscriptionGroup', client)),
       Provider.succeed(Subscription, lifecycle('Subscription', client)),
     ]));
+    return Layer.merge(resources, Layer.succeed(AppleApi, client));
   });
 }
