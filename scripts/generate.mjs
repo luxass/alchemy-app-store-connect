@@ -30,7 +30,7 @@ const resources = {
 };
 
 generateNativeInputs(spec, catalog);
-generateProviders(catalog, relationships, routes, Object.keys(resources));
+generateProviders(spec, catalog, relationships, routes, Object.keys(resources));
 
 function scalar(field) {
   if (field.$ref) return scalar(schemas[field.$ref.split('/').pop()]);

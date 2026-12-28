@@ -1,12 +1,4 @@
-import { isResolved } from 'alchemy/Diff';
-import type { ProviderService } from 'alchemy/Provider';
-import type { Resource } from 'alchemy/Resource';
-import { Effect } from 'effect';
-import { run } from './lifecycle.js';
-import type { AppleClient } from './client.js';
-import type { Providers } from './Providers.js';
 import type { Operations } from './operations.js';
-import { relationshipBindings } from './catalog.js';
 
 type Verb = 'createToManyRelationship' | 'deleteToManyRelationship'
   | 'replaceToManyRelationship' | 'updateToOneRelationship';
@@ -16,14 +8,11 @@ type Name = Prefix<Mutation>;
 type Mode<K> = K extends `${string}_createToManyRelationship` ? 'add'
   : K extends `${string}_deleteToManyRelationship` ? 'remove' : 'replace';
 
-type Link = { type: string; id: string };
+export type Link = { type: string; id: string };
 type Props = { id: string; mode: Mode<Mutation>; data: Link | Link[] };
-export type RelationshipState = { id: string; observed: Link[] | Link | null } | { id: string; writeOnly: Props };
-
-type State = RelationshipState;
-type Relationship<N extends Name, P extends Props> = Resource<
-  `AppStoreConnect.Relationship.${N}`, P, State, never, Providers
->;
+export type ObservedRelationship<D extends Link[] | Link | null> = { id: string; observed: D };
+export type WriteOnlyRelationship<P extends Props> = { id: string; writeOnly: P };
+export type RelationshipState = ObservedRelationship<Link[] | Link | null> | WriteOnlyRelationship<Props>;
 
 /** Each path accepts only the modes and linkage types in its Apple request schemas. */
 export type RelationshipProps<N extends Name> = {
@@ -34,115 +23,50 @@ export type RelationshipProps<N extends Name> = {
   }
 }[Extract<Mutation, `${N}_${Verb}`>];
 
-type RouteGroup = {
-  name: Name;
-  path: string;
-  many: boolean;
-  read?: Extract<keyof Operations, `${string}_getToOneRelationship`>;
-  list?: boolean;
-  writes: Partial<Record<Props['mode'], Mutation>>;
-};
-
-function checkId(id: string) {
+export function checkRelationshipId(id: string) {
   if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') {
     throw new Error('Expected a non-empty Apple relationship ID');
   }
 }
 
-function linkage({ type, id }: Link): Link {
-  checkId(id);
+export function validateRelationship(name: Name, props: Props, output: RelationshipState | undefined,
+  modes: Props['mode'][], many: boolean) {
+  checkRelationshipId(props.id);
+  if (output && output.id !== props.id) throw new Error(`Cannot change the parent of ${name}`);
+  if (!modes.includes(props.mode) || Array.isArray(props.data) !== many) {
+    throw new Error(`Invalid relationship mode or data for ${name}`);
+  }
+}
+
+export function linkage<T extends string>({ type, id }: { type: T; id: string }) {
+  checkRelationshipId(id);
   if (typeof type !== 'string' || !type.trim()) throw new Error('Expected an Apple linkage type');
   return { type, id };
 }
 
 const key = ({ type, id }: Link) => JSON.stringify([type, id]);
 
-function validate(group: RouteGroup, props: Props, output?: State): Props {
-  const { id, mode, data } = props;
-  checkId(id);
-  if (output && output.id !== id) throw new Error(`Cannot change the parent of ${group.name}`);
-  if (typeof mode !== 'string' || !Object.hasOwn(group.writes, mode) || Array.isArray(data) !== group.many) {
-    throw new Error(`Invalid relationship mode or data for ${group.name}`);
-  }
-  if (!Array.isArray(data)) return { id, mode, data: linkage(data) };
+export function uniqueLinks<T extends string>(data: { type: T; id: string }[]) {
   const links = data.map(linkage);
   if (new Set(links.map(key)).size !== links.length) throw new Error('Duplicate relationship identifier');
-  return { id, mode, data: links };
+  return links;
 }
 
-function same(a: Props['data'] | null, b: Props['data'], mode: Props['mode']) {
+export function missingLinks<T extends Link>(requested: T[], known: Link[]) {
+  const members = new Set(known.map(key));
+  return requested.filter(item => !members.has(key(item)));
+}
+
+export function existingLinks<T extends Link>(requested: T[], observed: Link[]) {
+  const members = new Set(observed.map(key));
+  return requested.filter(item => members.has(key(item)));
+}
+
+export function sameRelationship(a: Props['data'] | null, b: Props['data'], mode: Props['mode']) {
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
     if (mode === 'replace') return a.every((item, index) => key(item) === key(b[index]));
-    const members = new Set(a.map(key));
-    return b.every(item => members.has(key(item)));
+    return missingLinks(b, a).length === 0;
   }
   return a !== null && !Array.isArray(a) && !Array.isArray(b) && key(a) === key(b);
-}
-
-// Only an explicit replacement may send the whole array. For write-only
-// membership, the previous request proves nothing about IDs it didn't name.
-function pending({ mode, data }: Props, state?: State) {
-  let previous: Props['data'] | null | undefined;
-  if (state && 'observed' in state) previous = state.observed;
-  else if (state?.writeOnly.mode === mode) previous = state.writeOnly.data;
-  if (mode === 'replace' || !Array.isArray(data)) {
-    return previous !== undefined && same(previous, data, mode) ? undefined : data;
-  }
-  const known = new Set(Array.isArray(previous) ? previous.map(key) : []);
-  const removeExisting = mode === 'remove' && state !== undefined && 'observed' in state;
-  const delta = data.filter(item => known.has(key(item)) === removeExisting);
-  return delta.length ? delta : undefined;
-}
-
-export function relationshipLifecycle(name: Name, client: AppleClient) {
-  const group: RouteGroup = relationshipBindings[name];
-  async function read(id: string, output?: State): Promise<State | undefined> {
-    checkId(id);
-    if (group.list) {
-      const records = await client.list(group.path.replace('{id}', encodeURIComponent(id)));
-      return { id, observed: records.map(linkage) };
-    }
-    if (group.read) {
-      const { data } = await client.call(group.read, { path: { id } });
-      return { id, observed: data === null ? null : linkage(data) };
-    }
-    return output;
-  }
-
-  return {
-    list: () => Effect.succeed([]),
-    read: ({ olds, output }) => run(() => read(olds.id, output)),
-    diff: ({ news, output }) => run(async () => {
-      if (!output || !isResolved(news)) return;
-      const props = validate(group, news, output);
-      // Alchemy may pass stored attributes to diff without calling read first.
-      const current = await read(props.id, output);
-      const changed = current && 'writeOnly' in current
-        ? props.mode !== current.writeOnly.mode || !same(current.writeOnly.data, props.data, props.mode)
-        : pending(props, current) !== undefined;
-      return { action: changed ? 'update' as const : 'noop' as const };
-    }),
-    reconcile: ({ news, output }) => run(async (): Promise<State> => {
-      const props = validate(group, news, output);
-      const { id, mode } = props;
-      const current = await read(id, output);
-      const data = pending(props, current);
-      if (data !== undefined) {
-        await client.call(group.writes[mode]!, {
-          path: { id }, body: { data },
-        } as Operations[Mutation]['input']);
-      }
-      if (!current || 'writeOnly' in current) return { id, writeOnly: props };
-      if (!data) return current;
-      if (mode === 'replace') return { id, observed: data };
-      const existing = current.observed as Link[];
-      const delta = data as Link[];
-      if (mode === 'add') return { id, observed: [...existing, ...delta] };
-      const removed = new Set(delta.map(key));
-      return { id, observed: existing.filter(item => !removed.has(key(item))) };
-    }),
-    // Stack removal relinquishes management, even with a removal policy override.
-    delete: () => Effect.void,
-  } satisfies ProviderService<Relationship<Name, Props>>;
 }

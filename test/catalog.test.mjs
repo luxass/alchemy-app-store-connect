@@ -12,7 +12,14 @@ import * as Apple from '@luxass/alchemy-app-store-connect';
 import { AppleHttpError } from '@luxass/alchemy-app-store-connect/client';
 import { catalog } from '../dist/catalog.js';
 import { routes } from '../dist/routes.js';
-import { instanceLifecycle } from '../dist/Instance.js';
+
+// Exercise the emitted provider layer, not a second copy of the dispatch logic.
+async function instanceService(name, client) {
+  const module = await import(`../dist/Resources/${name}.js`);
+  return Effect.runPromise(Effect.gen(function* () {
+    return yield* Apple.Resources[name].Provider;
+  }).pipe(Effect.provide(module[name + 'Provider']()), Effect.provideService(Apple.AppleApi, client)));
+}
 
 const credentials = {
   issuerId: 'issuer', keyId: 'key',
@@ -86,7 +93,7 @@ test('every instance binding dispatches its supported lifecycle operations and p
       if (operation === remove) return;
       return { data: { id: '123', type, attributes: { demoAccountPassword: 'never persist' } } };
     } };
-    const provider = instanceLifecycle(name, client);
+    const provider = await instanceService(name, client);
     const props = create ? { create: { data: { type } } } : { id: '123' };
     let output;
     if (create) {
@@ -121,7 +128,7 @@ test('instance drift compares managed fields only and a missing ID is not a crea
   const client = { async call() {
     return { data: { type: 'betaGroups', id: '123', attributes: { feedbackEnabled: true, name: 'External' } } };
   } };
-  const provider = instanceLifecycle('BetaGroup', client);
+  const provider = await instanceService('BetaGroup', client);
   const lookedUp = await run(provider.lookup({ id: '123', select: ['name'] }));
   assert.deepEqual(lookedUp.observed, { name: 'External' });
   const output = await run(provider.read({ olds: props }));

@@ -27,6 +27,33 @@ function testStack() {
   }));
 }
 
+test('chained app and TestFlight lookups resolve without claiming either record', async t => {
+  const records = {
+    '/v1/apps': { id: '123', type: 'apps', attributes: { bundleId: 'dev.example.app' } },
+    '/v1/apps/123/betaGroups': { id: '456', type: 'betaGroups', attributes: { name: 'External' } },
+  };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.method, 'GET');
+    const record = records[new URL(url).pathname];
+    assert.ok(record);
+    return Response.json({ data: [record] });
+  });
+  const program = Effect.gen(function* () {
+    const stack = yield* Stack.make({
+      name: 'Lookup', state: inMemoryState(), providers: Apple.providers(credentials),
+    })(Effect.gen(function* () {
+      const app = Apple.App.lookup({ bundleId: 'dev.example.app' });
+      const group = Apple.BetaGroup.lookup({ appId: app.id, name: 'External' });
+      return { groupId: group.id };
+    }));
+    assert.deepEqual(Object.keys(stack.resources), []);
+    const plan = yield* Effect.provide(Plan.make(stack), stack.services);
+    return yield* Effect.provide(apply(plan), stack.services);
+  });
+  const result = await Effect.runPromise(program.pipe(Effect.provideService(Stage, 'test'), Effect.scoped));
+  assert.deepEqual(result, { groupId: '456' });
+});
+
 test('Alchemy plans and applies a TestFlight group without owning the app', async t => {
   const writes = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {

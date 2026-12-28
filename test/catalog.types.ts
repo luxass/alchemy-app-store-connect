@@ -2,6 +2,11 @@ import * as Apple from '@luxass/alchemy-app-store-connect';
 
 // Type-only regression cases. Compiled by pnpm check, never deployed.
 export function checkBindings() {
+  Apple.BundleId.lookup({ identifier: 'dev.example.app' });
+  Apple.AppInfoLocalization.lookup({ appInfoId: '123', locale: 'en-US' });
+  Apple.BetaGroup.lookup({ appId: '123', name: 'External' });
+  // @ts-expect-error Looking up a subscription requires its parent group.
+  Apple.Subscription.lookup({ productId: 'premium.monthly' });
   Apple.Webhook('Hook', { id: '123', enabled: false });
   Apple.Resources.BetaGroup('External', { appId: '123', name: 'External testers' });
   Apple.Device('Test', { name: 'Test device', platform: 'IOS', udid: 'device-id' });

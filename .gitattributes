@@ -3,6 +3,7 @@
 /src/Relationships/*.ts linguist-generated=true
 /src/Actions.ts linguist-generated=true
 /src/Queries.ts linguist-generated=true
+/src/QueryProviders.ts linguist-generated=true
 /src/Providers.ts linguist-generated=true
 /src/catalog.ts linguist-generated=true
 /src/native-fields.ts linguist-generated=true

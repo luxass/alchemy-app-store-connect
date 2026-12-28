@@ -1,5 +1,6 @@
 import { Action, type ActionClass } from 'alchemy/Action';
-import * as Provider from 'alchemy/Provider';
+import type { Provider } from 'alchemy/Provider';
+import type { Layer } from 'effect/Layer';
 import { Resource, type ResourceClass } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from './Credentials.js';
@@ -15,6 +16,7 @@ type Query<K extends QueryId> = Resource<
 >;
 
 export type QueryBinding<K extends QueryId> = ResourceClass<Query<K>>;
+export type QueryLayer<K extends QueryId> = Layer<Provider<Query<K>>, never, AppleApi>;
 export type ActionBinding<K extends MutationId> = ActionClass<
   never, `AppStoreConnect.Action.${K}`, RequestFor<K>, ResponseFor<K>, AppleApi
 >;
@@ -23,13 +25,6 @@ export type ActionBinding<K extends MutationId> = ActionClass<
 export function query<K extends QueryId>(id: K): QueryBinding<K> {
   return Resource<Query<K>>(`AppStoreConnect.Query.${id}`);
 }
-
-export const queryProvider = <K extends QueryId>(id: K, resource: ResourceClass<Query<NoInfer<K>>>) =>
-  Provider.effect(resource, Effect.map(AppleApi, client => ({
-    lookup: (input: RequestFor<K>) => run(async () => ({ result: await client.call(id, input) })),
-    reconcile: () => Effect.die(new Error('Use .lookup() for read-only Apple operations')),
-    delete: () => Effect.void,
-  })));
 
 /** Resolve credentials in the running stack, never in a cached action initializer. */
 export function action<K extends MutationId>(id: K): ActionBinding<K> {

@@ -3,22 +3,39 @@ import { generateKeyPairSync } from 'node:crypto';
 import test from 'node:test';
 import { Effect } from 'effect';
 import { AppleClient } from '../dist/client.js';
-import { Relationships } from '@luxass/alchemy-app-store-connect';
-import { relationshipLifecycle as provider } from '../dist/Relationship.js';
+import { AppleApi, Relationships } from '@luxass/alchemy-app-store-connect';
 import { routes } from '../dist/routes.js';
 
 const run = Effect.runPromise;
 const app = id => ({ type: 'apps', id });
 
-test('all 56 mutable paths have one provider each, dispatching all 78 writes', async () => {
+async function provider(name, client) {
+  const symbol = name.split('_').map(part => part[0].toUpperCase() + part.slice(1)).join('');
+  const module = await import(`../dist/Relationships/${symbol}.js`);
+  const resource = Relationships[name];
+  assert.equal(module[symbol], resource);
+  return run(Effect.gen(function* () {
+    return yield* resource.Provider;
+  }).pipe(Effect.provide(module[`${symbol}Provider`]()), Effect.provideService(AppleApi, client)));
+}
+
+test('all 56 individual providers read their own paths and issue all 78 supported writes', async () => {
+  const reads = [];
   const writes = [];
   const client = {
-    list: async () => [app('existing')],
+    list: async path => {
+      reads.push(path);
+      return [app('existing')];
+    },
     call: async (operation, input) => {
-      if (routes[operation][0] === 'GET') return { data: null };
+      if (routes[operation][0] === 'GET') {
+        reads.push(routes[operation][1].replace('{id}', input.path.id));
+        return { data: null };
+      }
       writes.push([operation, input]);
     },
   };
+  const readable = new Set(Object.values(routes).filter(([method]) => method === 'GET').map(([, path]) => path));
   const paths = new Map();
   for (const [operation, [method, path]] of Object.entries(routes)) {
     if (!path.includes('/relationships/') || method === 'GET') continue;
@@ -27,15 +44,21 @@ test('all 56 mutable paths have one provider each, dispatching all 78 writes', a
     paths.set(path, name);
     const type = `AppStoreConnect.Relationship.${name}`;
     assert.equal(Relationships[name].Type, type);
-    const service = provider(name, client);
+    const service = await provider(name, client);
     const mode = { PATCH: 'replace', POST: 'add', DELETE: 'remove' }[method];
     const link = app(mode === 'remove' ? 'existing' : 'new');
     const data = operation.endsWith('ToManyRelationship') ? [link] : link;
     const news = { id: 'parent', mode, data };
+    const expectedReads = readable.has(path) ? [path.replace('{id}', news.id)] : [];
+    await run(service.read({ olds: news }));
+    assert.deepEqual(reads.splice(0), expectedReads);
     const output = await run(service.reconcile({ news }));
+    assert.deepEqual(reads.splice(0), expectedReads);
+    assert.equal('observed' in output, readable.has(path));
     assert.deepEqual(writes.at(-1), [operation, { path: { id: 'parent' }, body: { data } }]);
     if ('writeOnly' in output) {
       assert.deepEqual(output.writeOnly, news);
+      assert.deepEqual(await run(service.diff({ news, output })), { action: 'noop' });
       await run(service.reconcile({ news, output }));
     }
     await run(service.delete({ output, olds: news }));
@@ -62,7 +85,7 @@ test('membership reads all pages and never removes omitted or unrelated testers'
     writes.push([init.method, JSON.parse(init.body)]);
     return new Response(null, { status: 204 });
   });
-  const service = provider('betaGroups_betaTesters', client);
+  const service = await provider('betaGroups_betaTesters', client);
   const news = { id: 'a/b', mode: 'add', data: [tester('second'), tester('new')] };
   const output = await run(service.reconcile({ news }));
   assert.deepEqual(output.observed, ['unrelated', 'second', 'new'].map(tester));
@@ -81,7 +104,7 @@ test('membership reads all pages and never removes omitted or unrelated testers'
 test('explicit replacement respects order, supports clearing, and skips unchanged data', async () => {
   const writes = [];
   let live = [app('a'), app('b')];
-  const service = provider('users_visibleApps', {
+  const service = await provider('users_visibleApps', {
     list: async () => live,
     call: async (operation, { body }) => {
       assert.equal(operation, 'users_visibleApps_replaceToManyRelationship');
@@ -99,7 +122,7 @@ test('explicit replacement respects order, supports clearing, and skips unchange
 test('to-one reads null, sets the requested build, and detects drift', async () => {
   let live = null;
   let updates = 0;
-  const service = provider('appStoreVersions_build', {
+  const service = await provider('appStoreVersions_build', {
     call: async (operation, input) => {
       assert.deepEqual(input.path, { id: 'version' });
       if (operation === 'appStoreVersions_build_getToOneRelationship') return { data: live };
@@ -119,7 +142,7 @@ test('to-one reads null, sets the requested build, and detects drift', async () 
 
 test('write-only state records intent, skips replays and sends only new IDs', async () => {
   const writes = [];
-  const service = provider('builds_betaGroups', {
+  const service = await provider('builds_betaGroups', {
     call: async (operation, { body }) => writes.push([operation, body.data]),
   });
   const a = { type: 'betaGroups', id: 'a' };
@@ -146,7 +169,7 @@ test('write-only state records intent, skips replays and sends only new IDs', as
 
 test('invalid requests and failed reads never trigger writes', async () => {
   let writes = 0;
-  const service = provider('betaGroups_betaTesters', {
+  const service = await provider('betaGroups_betaTesters', {
     list: async () => { throw new Error('page unavailable'); },
     call: async () => { writes++; },
   });
