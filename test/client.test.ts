@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import test from 'node:test';
+import { AppleClient } from '../src/client.ts';
+
+const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const credentials = {
+  issuerId: 'issuer', keyId: 'key',
+  privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+};
+const apps = 'https://api.appstoreconnect.apple.com/v1/apps';
+const app = { id: '1', type: 'apps', attributes: { name: 'Example' } };
+
+test('signs ES256 team tokens, caches them and refreshes before expiry', async t => {
+  const iat = 1_800_000_000;
+  t.mock.timers.enable({ apis: ['Date'], now: iat * 1000 });
+  const headers: string[] = [];
+  const client = new AppleClient(credentials, async (_, init) => {
+    headers.push(new Headers(init?.headers).get('authorization')!);
+    return Response.json({ data: app });
+  });
+  assert.deepEqual(await client.get('/v1/apps/1'), app);
+  await client.get('/v1/apps/1');
+  assert.equal(headers[0], headers[1]);
+  assert.match(headers[0], /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+  const [header, payload, signature] = headers[0].slice(7).split('.');
+  const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString());
+  assert.deepEqual(decode(header), { alg: 'ES256', kid: 'key', typ: 'JWT' });
+  assert.deepEqual(decode(payload), { iss: 'issuer', aud: 'appstoreconnect-v1', iat, exp: iat + 600 });
+  assert.ok(verify('sha256', Buffer.from(`${header}.${payload}`),
+    { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
+  t.mock.timers.tick(580_000);
+  await client.get('/v1/apps/1');
+  assert.notEqual(headers[2], headers[0]);
+});
+
+test('follows absolute and relative page links in order', async () => {
+  const urls: string[] = [];
+  const client = new AppleClient(credentials, async url => {
+    urls.push(String(url));
+    const next = [`${apps}?page=2`, '?page=3', null][urls.length - 1];
+    return Response.json({ data: [{ ...app, id: String(urls.length) }], links: { next } });
+  });
+  assert.deepEqual((await client.list('/v1/apps')).map(item => item.id), ['1', '2', '3']);
+  assert.deepEqual(urls, [apps, `${apps}?page=2`, `${apps}?page=3`]);
+});
+
+test('wraps writes as JSON:API and accepts an empty delete response', async () => {
+  const requests: Request[] = [];
+  const client = new AppleClient(credentials, async (url, init) => {
+    requests.push(new Request(url, init));
+    return init?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ data: app });
+  });
+  assert.deepEqual(await client.create('/v1/apps', app), app);
+  assert.deepEqual(await client.update('/v1/apps/1', app), app);
+  await client.delete('/v1/apps/1');
+  assert.deepEqual(requests.map(r => [r.method, r.url]), [
+    ['POST', apps], ['PATCH', `${apps}/1`], ['DELETE', `${apps}/1`],
+  ]);
+  for (const request of requests.slice(0, 2)) {
+    assert.equal(request.headers.get('content-type'), 'application/json');
+    assert.deepEqual(await request.json(), { data: app });
+  }
+  assert.equal(requests[2].body, null);
+});
+
+test('get and delete tolerate 404; failures omit sensitive details', async () => {
+  const client = new AppleClient(credentials, async () => new Response('secret', { status: 404 }));
+  assert.equal(await client.get('/v1/apps/1'), undefined);
+  assert.equal(await client.delete('/v1/apps/1'), undefined);
+  await assert.rejects(client.list('/v1/apps'), /HTTP 404/);
+  const denied = new AppleClient(credentials, async () => new Response(null, { status: 403 }));
+  await assert.rejects(denied.delete('/v1/apps/1'), /HTTP 403/);
+  for (const response of [new Response('secret', { status: 403, statusText: 'secret' }),
+    new Response('secret'), Response.json({ data: null }), null]) {
+    const failing = new AppleClient(credentials, async () => {
+      if (!response) throw new Error('secret');
+      return response;
+    });
+    await assert.rejects(failing.get('/v1/apps?token=secret'), (error: Error) => {
+      assert.doesNotMatch(error.message, /secret/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
+});
+
+test('rejects unsafe paths, page origins, loops and redirects before following', async () => {
+  const redirects: unknown[] = [];
+  let next: string | undefined;
+  const client = new AppleClient(credentials, async (_, init) => {
+    redirects.push(init?.redirect);
+    return next ? Response.json({ data: [], links: { next } }) : Response.redirect('https://example.org');
+  });
+  for (const path of [apps, '//example.org/v1/apps', '/v1/../other']) {
+    await assert.rejects(client.get(path), /Invalid App Store Connect URL/);
+  }
+  await assert.rejects(client.get('/v1/apps'), /HTTP 302/);
+  for (next of ['https://example.org/v1/apps', '//example.org/v1/apps', '/v2/apps', apps]) {
+    await assert.rejects(client.list('/v1/apps'), /URL|pagination loop/);
+  }
+  assert.deepEqual(redirects, Array(5).fill('error'));
+});
