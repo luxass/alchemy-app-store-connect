@@ -11,7 +11,48 @@ Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). S
 - `BundleIdCapability` manages one capability and its settings on a bundle ID.
 - `BetaGroup` manages a TestFlight group, not its membership or builds.
 
-All four resources default to retention. Existing matches require explicit adoption before the provider can change them.
+All resources default to retention. Existing matches require explicit adoption before the provider can change them. Lookup never transfers ownership.
+
+## Resource coverage
+
+The package registers 85 native resources. The four above have handwritten providers. The [generated exports](src/generated/index.ts) include 42 more resources that support creation, 27 that manage existing records only, and 12 relationships. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.
+
+```ts
+const app = Apple.App.lookup({ bundleId: 'com.example.app' });
+const group = yield* Apple.SubscriptionGroup('Premium', {
+  appId: app.id,
+  referenceName: 'Premium',
+});
+
+yield* Apple.Subscription('Monthly', {
+  groupId: group.id,
+  productId: 'com.example.premium.monthly',
+  name: 'Monthly',
+});
+```
+
+A membership such as `BetaGroupBetaTester` manages one pair of IDs, not the entire tester list. A to-one relationship such as `AppStoreVersionBuild` manages the selected build for a version. The provider does not submit or release that version.
+
+### Read-only records and explicit actions
+
+[Read-only exports](src/generated/Lookups.ts) such as `Apple.Certificate.lookup({ id })` resolve to Alchemy outputs. They have no create or delete lifecycle. `Apple.query` accepts any public GET operation and returns the response as an Alchemy output. For example:
+
+```ts
+const territories = Apple.query('territories_getCollection', {});
+```
+
+Use `Apple.action` outside the stack for a single explicit mutation. It returns an Effect that requires `AppleApi`. For example, this prepares a webhook ping but does not send it:
+
+```ts
+const ping = Apple.action('webhookPings_createInstance', {
+  body: { data: {
+    type: 'webhookPings',
+    relationships: { webhook: { data: { type: 'webhooks', id: webhookId } } },
+  } },
+}).pipe(Effect.provideService(Apple.AppleApi, client));
+```
+
+Run the Effect only when you intend to send the request. The provider does not schedule submissions, revocations, bulk replacements or upload finalization during drift checks. The action interface covers individual API calls, not multi-step workflows such as transferring an asset to an upload URL.
 
 ## Public client
 
@@ -44,4 +85,6 @@ The generated files in `src/generated/` are part of the package source. You do n
 1. Download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) and extract `openapi.oas.json` into the repository root.
 2. For a new release, review the schema changes and the response corrections in `scripts/generate.mjs`. Update the SHA-256 checksum for the extracted JSON file.
 3. Run `pnpm generate`, then `pnpm build` and `pnpm test`.
-4. Review the generated diff for changes to operation IDs, required inputs, and response types.
+4. Review the generated diff for changes to operation IDs, required inputs, and response types. Run `APPLE_OPENAPI_FILE=openapi.oas.json pnpm test` to compare the route table with the extracted specification.
+
+`scripts/instances.mjs` defines the reviewed discovery keys and editable fields. `scripts/relationships.mjs` selects relationships with a reliable read operation. `scripts/resources.mjs` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.

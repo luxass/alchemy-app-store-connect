@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateResources } from './resources.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -175,4 +176,5 @@ write('Routes.ts', [
   ...Array.from(routes, ([id, route]) => '  ' + quote(id) + ': ' + quote(route) + ','),
   '} as const satisfies Record<keyof Operations, Route>;',
 ]);
+generateResources(spec, routes);
 console.log(spec.info.version, routes.size, 'operations,', Object.keys(schemas).length, 'schemas');
