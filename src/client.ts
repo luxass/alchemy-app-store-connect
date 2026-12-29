@@ -1,123 +1,138 @@
-import { createPrivateKey, sign } from 'node:crypto';
+import { Effect, Stream } from 'effect';
+import { makeToken, type AppleCredentials } from './Credentials.js';
+import {
+  AppleHttpError, AppleRequestError, AppleResponseError, AppleTransportError,
+  type AppleClientError,
+} from './Errors.js';
+import type { Operations } from './generated/Operations.js';
+import { routes, type Route } from './generated/Routes.js';
 
-export type AppleCredentials = { issuerId: string; keyId: string; privateKey: string };
-export type AppleRecord = { id: string; type: string; attributes: Record<string, unknown> };
+export { AppleAuthenticationError, type AppleCredentials } from './Credentials.js';
+export * from './Errors.js';
+export type { Operations } from './generated/Operations.js';
+export type { Schemas } from './generated/Schemas.js';
+
+export type OperationId = keyof Operations;
+export type RequestFor<K extends OperationId> = Operations[K]['input'];
+export type ResponseFor<K extends OperationId> = Operations[K]['output'];
+
+type CsvOperation = {
+  [K in OperationId]: 'text/csv' extends (typeof routes)[K][4][number] ? K : never
+}[OperationId];
+
+type Collection = {
+  [K in OperationId]: (typeof routes)[K][0] extends 'GET'
+    ? ResponseFor<K> extends { data: unknown[]; links: { next?: string } } ? K : never
+    : never
+}[OperationId];
 
 const origin = 'https://api.appstoreconnect.apple.com';
 
-function apiUrl(path: string, page?: URL): URL {
-  const url = typeof path === 'string' && (page || path.startsWith('/v1/'))
-    ? URL.parse(path, page ?? origin) : null;
-  if (!url || url.origin !== origin || url.username || url.password || !url.pathname.startsWith('/v1/')) {
-    throw new Error('Invalid App Store Connect URL');
-  }
-  url.hash = '';
-  return url;
+function prepare(operation: OperationId, input: RequestFor<OperationId>, accept?: 'text/csv') {
+  return Effect.try({
+    try: () => {
+      if (!Object.hasOwn(routes, operation)) throw new AppleRequestError({ message: 'Unknown Apple operation' });
+      const [method, path, required, hasBody, formats]: Route = routes[operation];
+      const args: { path?: { id: string }; query?: object; body?: unknown } = input;
+      const id = args.path?.id;
+      if (path.includes('{id}') && (typeof id !== 'string' || !id || id === '.' || id === '..')) {
+        throw new AppleRequestError({ message: operation + ' requires path.id' });
+      }
+      const url = new URL(path.replace('{id}', encodeURIComponent(id ?? '')), origin);
+      for (const [name, value] of Object.entries(args.query ?? {})) {
+        if (value != null) url.searchParams.set(name, Array.isArray(value) ? value.join(',') : String(value));
+      }
+      for (const name of required) {
+        if (!url.searchParams.get(name)) throw new AppleRequestError({ message: operation + ' requires query.' + name });
+      }
+      if (hasBody !== (args.body != null) || (accept && !formats.includes(accept))) {
+        throw new AppleRequestError({ message: 'Invalid body or response format for ' + operation });
+      }
+      return { method, url, body: JSON.stringify(args.body), format: accept ?? formats[0] };
+    },
+    catch: error => error instanceof AppleRequestError ? error : new AppleRequestError({ message: 'Invalid Apple request' }),
+  });
 }
 
-function encode(value: object): string {
-  return Buffer.from(JSON.stringify(value)).toString('base64url');
-}
-
-function record(value: unknown): AppleRecord {
-  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string'
-    || !('type' in value) || typeof value.type !== 'string') {
-    throw new Error('Invalid App Store Connect record');
-  }
-  const attributes = 'attributes' in value ? value.attributes : {};
-  if (!attributes || typeof attributes !== 'object' || Array.isArray(attributes)) {
-    throw new Error('Invalid App Store Connect attributes');
-  }
-  return { ...value, id: value.id, type: value.type, attributes: attributes as Record<string, unknown> };
-}
-
-async function document(response: Response) {
-  try {
-    const { data, links } = await response.json();
-    return { data, next: links?.next };
-  } catch {
-    throw new Error('Invalid App Store Connect response');
-  }
-}
+const decode = (response: Response, format: string | undefined) => Effect.tryPromise({
+  try: async () => {
+    if (!response.ok) {
+      const document = await response.json().catch(() => undefined);
+      throw new AppleHttpError({
+        status: response.status,
+        errors: Array.isArray(document?.errors) ? document.errors : [],
+      });
+    }
+    if (!format || response.status === 204) return undefined;
+    if (format === 'application/a-gzip') return new Uint8Array(await response.arrayBuffer());
+    if (format === 'text/csv') return response.text();
+    const document: unknown = await response.json();
+    if (!document || typeof document !== 'object' || Array.isArray(document)) {
+      throw new AppleResponseError({ message: 'Expected an Apple JSON document' });
+    }
+    return document;
+  },
+  catch: error => error instanceof AppleHttpError || error instanceof AppleResponseError
+    ? error : new AppleResponseError({ message: 'Invalid App Store Connect response' }),
+});
 
 export class AppleClient {
-  #credentials: AppleCredentials;
-  #fetch: typeof fetch;
-  #jwt = '';
-  #expires = 0;
+  readonly #token;
+  readonly #fetch: typeof fetch;
 
-  constructor({ issuerId, keyId, privateKey }: AppleCredentials, fetcher: typeof fetch = fetch) {
-    this.#credentials = { issuerId, keyId, privateKey };
+  constructor(credentials: AppleCredentials, fetcher: typeof fetch = fetch) {
+    this.#token = makeToken(credentials);
     this.#fetch = fetcher;
   }
 
-  #token(): string {
-    const now = Math.floor(Date.now() / 1000);
-    if (now < this.#expires - 30) return this.#jwt;
-    const { issuerId, keyId, privateKey } = this.#credentials;
-    const exp = now + 600;
-    try {
-      const key = createPrivateKey(privateKey);
-      if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error();
-      const header = encode({ alg: 'ES256', kid: keyId, typ: 'JWT' });
-      const claims = encode({ iss: issuerId, iat: now, exp, aud: 'appstoreconnect-v1' });
-      const input = `${header}.${claims}`;
-      const signature = sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' });
-      this.#jwt = `${input}.${signature.toString('base64url')}`;
-      this.#expires = exp;
-      return this.#jwt;
-    } catch {
-      throw new Error('Cannot sign App Store Connect token');
-    }
+  #request(url: URL, method: string, format?: string, body?: string) {
+    return this.#token.pipe(
+      Effect.flatMap(token => Effect.tryPromise({
+        try: signal => {
+          const headers = new Headers({ Authorization: 'Bearer ' + token });
+          if (format) headers.set('Accept', format);
+          if (body !== undefined) headers.set('Content-Type', 'application/json');
+          return this.#fetch(url.href, { method, headers, body, signal, redirect: 'error' });
+        },
+        catch: () => new AppleTransportError(),
+      })),
+      Effect.flatMap(response => decode(response, format)),
+    );
   }
 
-  async #request(method: string, url: URL, data?: object, allowMissing = false): Promise<Response> {
-    const headers = new Headers({ Authorization: `Bearer ${this.#token()}` });
-    if (data) headers.set('Content-Type', 'application/json');
-    let response: Response;
-    try {
-      response = await this.#fetch(url.href, {
-        method, headers, redirect: 'error', body: data ? JSON.stringify({ data }) : undefined,
-      });
-    } catch {
-      throw new Error(`App Store Connect ${method} request failed`);
-    }
-    if (!response.ok && !(allowMissing && response.status === 404)) {
-      throw new Error(`App Store Connect ${method} failed: HTTP ${response.status}`);
-    }
-    return response;
+  call<K extends OperationId>(operation: K, input: RequestFor<NoInfer<K>>): Effect.Effect<ResponseFor<K>, AppleClientError>;
+  call<K extends CsvOperation>(operation: K, input: RequestFor<NoInfer<K>>, accept: 'text/csv'): Effect.Effect<string, AppleClientError>;
+  call(operation: OperationId, input: RequestFor<OperationId>, accept?: 'text/csv') {
+    return prepare(operation, input, accept).pipe(
+      Effect.flatMap(({ url, method, format, body }) => this.#request(url, method, format, body)),
+    );
   }
 
-  async list(path: string): Promise<AppleRecord[]> {
-    const results: AppleRecord[] = [];
-    const seen = new Set<string>();
-    let url = apiUrl(path);
-    while (!seen.has(url.href)) {
-      seen.add(url.href);
-      const { data, next } = await document(await this.#request('GET', url));
-      if (!Array.isArray(data)) throw new Error('Invalid App Store Connect list');
-      for (const item of data) results.push(record(item));
-      if (next == null) return results;
-      url = apiUrl(next, url);
-    }
-    throw new Error('App Store Connect pagination loop');
-  }
-
-  async get(path: string): Promise<AppleRecord | undefined> {
-    const response = await this.#request('GET', apiUrl(path), undefined, true);
-    if (response.status === 404) return undefined;
-    return record((await document(response)).data);
-  }
-
-  async create(path: string, data: object): Promise<AppleRecord> {
-    return record((await document(await this.#request('POST', apiUrl(path), data))).data);
-  }
-
-  async update(path: string, data: object): Promise<AppleRecord> {
-    return record((await document(await this.#request('PATCH', apiUrl(path), data))).data);
-  }
-
-  async delete(path: string): Promise<void> {
-    await this.#request('DELETE', apiUrl(path), undefined, true);
+  /** Stream whole documents so included records stay with the page that references them. */
+  pages<K extends Collection>(operation: K, input: RequestFor<NoInfer<K>>): Stream.Stream<ResponseFor<K>, AppleClientError> {
+    const start = prepare(operation, input);
+    const request = (page: URL) => this.#request(page, 'GET', 'application/json');
+    return Stream.unwrap(Effect.gen(function* () {
+      const { url, method, format } = yield* start;
+      if (method !== 'GET' || format !== 'application/json') {
+        return yield* new AppleRequestError({ message: 'Pagination requires a JSON collection' });
+      }
+      const seen = new Set<string>();
+      return Stream.unfold<URL | undefined, ResponseFor<K>, AppleClientError, never>(url, Effect.fn(function* (current) {
+        if (!current) return undefined;
+        if (seen.has(current.href)) return yield* new AppleResponseError({ message: 'App Store Connect pagination loop' });
+        seen.add(current.href);
+        const page = (yield* request(current)) as ResponseFor<K>;
+        if (!Array.isArray(page?.data)) return yield* new AppleResponseError({ message: 'Invalid Apple collection' });
+        const next = page.links?.next;
+        if (next == null) return [page, undefined] as const;
+        const link = typeof next === 'string' && URL.parse(next, current);
+        if (!link || link.origin !== origin || link.pathname !== url.pathname || link.username || link.password) {
+          return yield* new AppleResponseError({ message: 'Invalid App Store Connect pagination URL' });
+        }
+        link.hash = '';
+        return [page, link] as const;
+      }));
+    }));
   }
 }

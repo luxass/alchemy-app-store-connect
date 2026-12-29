@@ -3,3 +3,4 @@ dist/
 .env*
 *.p8
 *.tgz
+/openapi.oas.json
