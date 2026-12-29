@@ -41,6 +41,10 @@ function linkage(value: unknown, type: string) {
   return resourceId(ref.id);
 }
 
+function pageCount(value: unknown) {
+  return value == null ? 'missing' : Number.isSafeInteger(value) ? String(value) : 'invalid';
+}
+
 // A PATCH replaces the selected relationship. Never infer an empty list from missing data.
 function members(value: unknown, type: string, requireTotal: boolean, requestedLimit?: number) {
   const { data, links, meta } = record(value);
@@ -50,39 +54,45 @@ function members(value: unknown, type: string, requireTotal: boolean, requestedL
   const paging = record(record(meta ?? {}).paging ?? {});
   const pageSize = paging.limit ?? requestedLimit;
   // Apple sometimes reports zero for an unbounded page or a page shorter than the requested limit.
-  const placeholder = paging.total === 0 && (requestedLimit === undefined
-    ? paging.limit === 2147483647 : paging.limit === requestedLimit && ids.size < requestedLimit);
+  const placeholder = paging.total === 0 && (paging.limit === 2147483647 ||
+    (requestedLimit !== undefined && paging.limit === requestedLimit && ids.size < requestedLimit));
   // A short page or a placeholder count can support a lookup, but not a replacement PATCH.
   if ((requireTotal && paging.total !== ids.size) || ids.size !== data.length || (next != null && next !== '') || paging.nextCursor ||
     (paging.offset != null && paging.offset !== 0) ||
     (pageSize != null && (typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize <= 0 || ids.size > pageSize)) ||
     (paging.total != null && paging.total !== ids.size && !placeholder) ||
     (paging.total == null && ((requestedLimit && ids.size >= requestedLimit) || (typeof pageSize === 'number' && ids.size >= pageSize)))) {
-    throw new WebFailure(`Incomplete or duplicate ${type} linkage. Check Developer Portal before assigning.`);
+    const counts = `rows=${data.length}, unique=${ids.size}, total=${pageCount(paging.total)}, limit=${pageCount(paging.limit)}`;
+    throw new WebFailure(`Incomplete or duplicate ${type} linkage (${counts}, next=${!!(next || paging.nextCursor)}, offset=${pageCount(paging.offset)}).`);
   }
-  return ids;
+  return { ids, exact: paging.total === ids.size };
 }
 
-async function snapshot(portal: Portal, props: AssignmentLookup, requireTotal: boolean) {
-  if (typeof props.kind !== 'string' || !Object.hasOwn(associations, props.kind)) {
-    throw new WebFailure('Unsupported bundle ID association.');
-  }
-  const { capability, relationship } = associations[props.kind];
-  if (!/^[A-Za-z0-9_-]+$/.test(resourceId(props.bundleId))) throw new WebFailure('Use an Apple bundle ID resource ID.');
-  const path = `/bundleIds/${props.bundleId}`;
+async function bundleDetail(portal: Portal, bundleId: string) {
+  if (!/^[A-Za-z0-9_-]+$/.test(resourceId(bundleId))) throw new WebFailure('Use an Apple bundle ID resource ID.');
+  const path = `/bundleIds/${bundleId}`;
   const teamId = resourceId(portal.teamId);
   const response = record(await portal.request(`${path}?${query}`, 'GET'));
   const bundle = record(response.data);
   const attributes = record(bundle.attributes);
-  if (response.errors || linkage(bundle, 'bundleIds') !== props.bundleId || teamId !== portal.teamId ||
+  if (response.errors || linkage(bundle, 'bundleIds') !== bundleId || teamId !== portal.teamId ||
     (attributes.teamId != null && attributes.teamId !== teamId) || !Array.isArray(response.included)) {
     throw new WebFailure('Cannot confirm bundle ID and team in Developer Portal.');
   }
-  const pending = members(record(bundle.relationships).bundleIdCapabilities, 'bundleIdCapabilities', requireTotal, limit);
+  return { path, teamId, attributes, capabilities: record(bundle.relationships).bundleIdCapabilities, included: response.included };
+}
+
+function parseSnapshot(detail: Awaited<ReturnType<typeof bundleDetail>>, kindName: AssignmentLookup['kind'], requireTotal: boolean) {
+  if (typeof kindName !== 'string' || !Object.hasOwn(associations, kindName)) {
+    throw new WebFailure('Unsupported bundle ID association.');
+  }
+  const { capability, relationship } = associations[kindName];
+  const { path, teamId, attributes, capabilities, included } = detail;
+  const { ids: pending, exact } = members(capabilities, 'bundleIdCapabilities', requireTotal, limit);
   const otherCapabilities = new Map<string, unknown>();
   let target;
-  for (const included of response.included) {
-    const item = record(included);
+  for (const raw of included) {
+    const item = record(raw);
     if (item.type !== 'bundleIdCapabilities') continue;
     const id = resourceId(item.id);
     if (!pending.delete(id)) throw new WebFailure('Duplicate or unrelated bundle ID capability.');
@@ -94,16 +104,27 @@ async function snapshot(portal: Portal, props: AssignmentLookup, requireTotal: b
       continue;
     }
     if (target || typeof enabled !== 'boolean') throw new WebFailure(`Ambiguous ${capability} capability.`);
-    const ids = members(relationships[relationship], relationship, requireTotal);
+    const links = !enabled && !requireTotal ? { ids: new Set<string>(), exact: true } : members(relationships[relationship], relationship, requireTotal);
     const otherLinks = Object.entries(relationships).some(([name, value]) => {
       if (name === 'capability' || name === relationship) return false;
       const { data } = record(value);
       return data !== null && !(Array.isArray(data) && !data.length);
     });
-    target = { id, enabled, settings, editable, ids, otherLinks };
+    target = { id, enabled, settings, editable, ids: links.ids, exact: links.exact, otherLinks };
   }
   if (pending.size) throw new WebFailure('Missing included bundle ID capabilities.');
-  return { path, teamId, attributes, otherCapabilities, capability, relationship, target };
+  return { path, teamId, attributes, exact, otherCapabilities, capability, relationship, target };
+}
+
+async function snapshot(portal: Portal, props: AssignmentLookup, requireTotal: boolean) {
+  return parseSnapshot(await bundleDetail(portal, props.bundleId), props.kind, requireTotal);
+}
+
+export interface AssignmentSummary {
+  kind: AssignmentLookup['kind'];
+  count: number;
+  enabled: boolean;
+  exact: boolean;
 }
 
 function checkTarget(id: string) {
@@ -119,6 +140,14 @@ export function assignments(portal: Portal) {
   }
   return {
     list,
+    // Inspect one response for all three capabilities. Observed counts cannot authorize a PATCH.
+    async inspect(bundleId: string): Promise<AssignmentSummary[]> {
+      const detail = await bundleDetail(portal, bundleId);
+      return (['appGroup', 'iCloudContainer', 'merchantId'] as const).map(kind => {
+        const { target, exact } = parseSnapshot(detail, kind, false);
+        return { kind, count: target?.ids.size ?? 0, enabled: !!target?.enabled, exact: exact && (target?.exact ?? true) };
+      });
+    },
     async has(props: AssignmentProps): Promise<boolean> {
       checkTarget(props.targetId);
       const { target } = await snapshot(portal, props, false);

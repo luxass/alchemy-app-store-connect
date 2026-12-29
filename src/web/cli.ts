@@ -136,9 +136,10 @@ async function checkAccess(developer: boolean, details: boolean, ask: (label: st
     if (!identifier) return;
     const matches = bundles.filter(item => item.identifier === identifier);
     if (matches.length !== 1) throw new WebFailure('Expected one matching bundle identifier in this team.');
-    for (const kind of ['appGroup', 'iCloudContainer', 'merchantId'] as const) {
-      await inspect(kind + ' links', client.listAssignments({ bundleId: matches[0].id, kind }), count);
-    }
+    await inspect('Bundle capabilities', client.inspectAssignments(matches[0].id), rows => rows.map(row => {
+      const status = row.enabled ? String(row.count) : 'not enabled';
+      return row.kind + ' links: ' + status + (row.exact ? '' : ' (observed only; total unverified)');
+    }).join('; '));
   }
 }
 

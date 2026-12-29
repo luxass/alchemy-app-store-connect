@@ -194,6 +194,8 @@ const links = await Effect.runPromise(client.listAssignments({
 }));
 ```
 
+`client.inspectAssignments(bundleResourceId)` reads all three capabilities in one request. The detailed CLI check uses this read-only summary. If Apple omits a total or reports a placeholder, the summary labels counts as observed only. Do not treat those counts as a complete list.
+
 Each link contains `bundleId`, `kind` and `targetId`. If Apple omits the paging totals, the client reports an incomplete list instead of returning a partial result.
 
 To allow registration, add `--allow-identifier-creation` to `login --developer`. Registering an iCloud container can be permanent. To allow bundle ID links, add `--allow-assignments` separately. Neither flag allows app creation or key changes.

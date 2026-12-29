@@ -1,4 +1,4 @@
-import { assignments, type AssignmentLookup, type AssignmentProps } from './Assignments.js';
+import { assignments, type AssignmentLookup, type AssignmentProps, type AssignmentSummary } from './Assignments.js';
 import { readDomains, updateDomains, type DomainProps, type DomainRecord } from './DomainGraph.js';
 import { identifiers, listBundleIds, type BundleRecord, type IdentifierKind, type IdentifierProps, type IdentifierRecord } from './Identifiers.js';
 import { WebFailure, type AppRecord, type AppRequest, type iris } from './Iris.js';
@@ -13,10 +13,11 @@ export type WebRequest = AppRequest
   | { operation: 'listKeys'; kind: KeyKind }
   | { operation: 'listIdentifiers'; kind: IdentifierKind }
   | { operation: 'createIdentifier'; kind: IdentifierKind; props: IdentifierProps }
+  | { operation: 'inspectAssignments'; bundleId: string }
   | { operation: 'listAssignments'; props: AssignmentLookup }
   | { operation: 'hasAssignment' | 'addAssignment'; props: AssignmentProps };
 
-export type WebResult = AppRecord | DomainRecord | BundleRecord[] | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | boolean | undefined;
+export type WebResult = AppRecord | DomainRecord | BundleRecord[] | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | AssignmentSummary[] | boolean | undefined;
 
 export interface Permissions {
   createApps: boolean;
@@ -50,6 +51,7 @@ export function webOperations(api: ReturnType<typeof iris>, portal: Portal | und
       case 'createIdentifier':
         if (!permissions.createIdentifiers) throw new WebFailure('Identifier creation requires --allow-identifier-creation.');
         return registry.create(request.kind, request.props);
+      case 'inspectAssignments': return links.inspect(request.bundleId);
       case 'listAssignments': return links.list(request.props);
       case 'hasAssignment': return links.has(request.props);
       case 'addAssignment':

@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { Context, Data, Effect } from 'effect';
-import type { AssignmentLookup, AssignmentProps } from './Assignments.js';
+import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from './Assignments.js';
 import type { DomainProps, DomainRecord } from './DomainGraph.js';
 import type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from './Iris.js';
@@ -92,6 +92,7 @@ export function webClient(options: WebOptions) {
     createIdentifier: (kind: IdentifierKind, props: IdentifierProps) => run<IdentifierRecord>({ operation: 'createIdentifier', kind, props }),
     listKeys,
     findKey: (kind: KeyKind, id: string) => listKeys(kind).pipe(Effect.map(rows => rows.find(row => row.id === id))),
+    inspectAssignments: (bundleId: string) => run<AssignmentSummary[]>({ operation: 'inspectAssignments', bundleId }),
     listAssignments: (props: AssignmentLookup) => run<AssignmentProps[]>({ operation: 'listAssignments', props }),
     hasAssignment: (props: AssignmentProps) => run<boolean>({ operation: 'hasAssignment', props }),
     addAssignment: (props: AssignmentProps) => run<boolean>({ operation: 'addAssignment', props }),

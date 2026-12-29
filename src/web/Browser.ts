@@ -175,14 +175,15 @@ export async function openBrowser(profile: string, debug = false) {
   const sessions = new Map<string, string>();
   const worlds = new Map<string, { loaderId: string; executionContextId: number }>();
   async function evaluate(site: string, expression: string): Promise<BrowserResponse> {
-    let sessionId = sessions.get(site);
+    // A tab can be replaced after login. Resolve the current target before dispatch, never replay a request.
+    const { targetInfos } = await send('Target.getTargets');
+    const tabs = targetInfos.filter(target => target.type === 'page' && target.url.startsWith(site + '/'));
+    if (tabs.length !== 1) throw new WebFailure(`Keep exactly one signed-in tab open for ${site}.`);
+    const { targetId } = tabs[0];
+    let sessionId = sessions.get(targetId);
     if (!sessionId) {
-      const { targetInfos } = await send('Target.getTargets');
-      const tabs = targetInfos.filter(target =>
-        target.type === 'page' && target.url.startsWith(site + '/'));
-      if (tabs.length !== 1) throw new WebFailure(`Keep exactly one signed-in tab open for ${site}.`);
-      sessionId = (await send('Target.attachToTarget', { targetId: tabs[0].targetId, flatten: true })).sessionId;
-      sessions.set(site, sessionId);
+      sessionId = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+      sessions.set(targetId, sessionId);
     }
     const { frameTree } = await send('Page.getFrameTree', {}, sessionId);
     const { id, loaderId } = frameTree.frame;

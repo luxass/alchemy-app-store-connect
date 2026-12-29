@@ -17,7 +17,7 @@ export { AppleWebApi, AppleWebError, webClient, type WebOptions };
 export type { AppProps, AppRecord, WebAccount } from './Iris.js';
 export type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 export type { KeyKind, KeyRecord } from './Keys.js';
-export type { AssignmentLookup, AssignmentProps } from './Assignments.js';
+export type { AssignmentLookup, AssignmentProps, AssignmentSummary } from './Assignments.js';
 export type { DomainProps, DomainRecord } from './DomainGraph.js';
 export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId, ServiceIdDomains };
 
