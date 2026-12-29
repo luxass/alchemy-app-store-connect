@@ -2,13 +2,19 @@ import { lstat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { Context, Data, Effect } from 'effect';
-import { WebFailure, webAccount, type AppProps, type AppRecord, type AppRequest, type WebAccount } from './Iris.js';
+import type { AssignmentProps } from './Assignments.js';
+import type { IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
+import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from './Iris.js';
+import type { KeyKind, KeyRecord } from './Keys.js';
+import type { WebRequest, WebResult } from './Operations.js';
 
 export class AppleWebError extends Data.TaggedError('AppleWebError')<{ message: string }> {}
 
 export interface WebOptions extends WebAccount {
   /** Private local socket printed by apple-web login. Defaults to APPLE_WEB_SOCKET. */
   socket?: string;
+  /** Required for Apple Developer portal operations. Not the numeric provider ID. */
+  teamId?: string;
 }
 
 async function verifySocket(path: string | undefined) {
@@ -23,10 +29,11 @@ async function verifySocket(path: string | undefined) {
   return path;
 }
 
-function send(socketPath: string, account: WebAccount, operation: AppRequest, signal: AbortSignal) {
-  return new Promise<AppRecord | undefined>((resolve, reject) => {
+function send<T extends WebResult>(socketPath: string, options: WebOptions, operation: WebRequest, signal: AbortSignal) {
+  const account = webAccount(options);
+  return new Promise<T>((resolve, reject) => {
     const req = request({
-      socketPath, path: '/app', method: 'POST', agent: false,
+      socketPath, path: '/web', method: 'POST', agent: false,
       signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
       headers: { 'Content-Type': 'application/json' },
     }, response => {
@@ -38,30 +45,41 @@ function send(socketPath: string, account: WebAccount, operation: AppRequest, si
         try {
           const result = JSON.parse(body);
           if (response.statusCode !== 200) return reject(new WebFailure(result.error));
-          resolve(result.app);
+          if (!Object.hasOwn(result, 'value') && operation.operation !== 'find') throw new WebFailure('Missing web operation result.');
+          resolve(result.value);
         } catch (error) { reject(error); }
       });
     });
     req.on('error', reject);
-    req.end(JSON.stringify({ account, operation }));
+    req.end(JSON.stringify({ account, teamId: options.teamId, operation }));
   });
 }
 
 export function webClient(options: WebOptions) {
-  const run = (operation: AppRequest) => Effect.tryPromise({
+  const run = <T extends WebResult>(operation: WebRequest) => Effect.tryPromise({
     try: async signal => {
       const socket = await verifySocket(options.socket ?? process.env.APPLE_WEB_SOCKET);
-      return send(socket, webAccount(options), operation, signal);
+      return send<T>(socket, options, operation, signal);
     },
     catch: error => new AppleWebError({ message: error instanceof WebFailure ? error.message :
       'Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.' }),
   });
-  const required = (operation: AppRequest) => run(operation).pipe(Effect.flatMap(app => app
-    ? Effect.succeed(app) : Effect.fail(new AppleWebError({ message: 'Cannot confirm the Apple app.' }))));
+  const listIdentifiers = (kind: IdentifierKind) => run<IdentifierRecord[]>({ operation: 'listIdentifiers', kind });
+  const listKeys = (kind: KeyKind) => run<KeyRecord[]>({ operation: 'listKeys', kind });
   return {
-    findApp: (bundleId: string) => run({ operation: 'find', bundleId }),
-    getApp: (id: string) => required({ operation: 'get', id }),
-    createApp: (props: AppProps) => required({ operation: 'create', props }),
+    teamId: options.teamId,
+    findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: 'find', bundleId }),
+    getApp: (id: string) => run<AppRecord>({ operation: 'get', id }),
+    createApp: (props: AppProps) => run<AppRecord>({ operation: 'create', props }),
+    listIdentifiers,
+    findIdentifier: (kind: IdentifierKind, identifier: string) => listIdentifiers(kind).pipe(
+      Effect.map(rows => rows.find(row => row.identifier === identifier)),
+    ),
+    createIdentifier: (kind: IdentifierKind, props: IdentifierProps) => run<IdentifierRecord>({ operation: 'createIdentifier', kind, props }),
+    listKeys,
+    findKey: (kind: KeyKind, id: string) => listKeys(kind).pipe(Effect.map(rows => rows.find(row => row.id === id))),
+    hasAssignment: (props: AssignmentProps) => run<boolean>({ operation: 'hasAssignment', props }),
+    addAssignment: (props: AssignmentProps) => run<boolean>({ operation: 'addAssignment', props }),
   };
 }
 

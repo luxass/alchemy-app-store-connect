@@ -122,6 +122,10 @@ export function iris(browser: Browser, account: WebAccount) {
     return app;
   }
   return {
+    async getKeyPage(path: string) {
+      if (!path.startsWith('apiKeys?')) throw new WebFailure('Expected a key collection.');
+      return call(path);
+    },
     async app(request: AppRequest, allowCreation: boolean) {
       switch (request.operation) {
         case 'find': return find(request.bundleId);

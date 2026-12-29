@@ -9,23 +9,27 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { openBrowser } from './Browser.js';
 import { checkAccount, currentAccount, iris, webAccount, WebFailure, type WebAccount } from './Iris.js';
+import { createDeveloperKey, revokeDeveloperKey } from './Keys.js';
+import { webOperations } from './Operations.js';
+import { developerPortal, developerTeams, type Portal } from './Portal.js';
 
-const help = `Usage: apple-web login [--allow-app-creation]
-       apple-web create-team-key
-       apple-web revoke-team-key
+const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments]]
+       apple-web create-team-key | revoke-team-key
+       apple-web create-apns-key | revoke-apns-key
+       apple-web create-sign-in-key | revoke-sign-in-key
 
 Opens a temporary Chrome or Chromium window. Sign in directly with Apple.
-Login is read-only unless --allow-app-creation is set. Keep this terminal open.
-Team key commands require separate confirmation and never download private keys.`;
+Login is read-only by default. Keep this terminal open.
+Key commands require separate confirmation and never download private keys.`;
 
-async function serve(socket: string, account: WebAccount, api: ReturnType<typeof iris>, allowCreation: boolean, signal: AbortSignal) {
+async function serve(socket: string, account: WebAccount, run: ReturnType<typeof webOperations>, access: string, signal: AbortSignal) {
   // Serialize preflight and creation so a concurrent plan cannot race a local write.
   let queue = Promise.resolve();
   const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     try {
-      if (req.method !== 'POST' || req.url !== '/app' || req.headers['content-type'] !== 'application/json') {
-        throw new WebFailure('Expected an app request.');
+      if (req.method !== 'POST' || req.url !== '/web' || req.headers['content-type'] !== 'application/json') {
+        throw new WebFailure('Expected a web request.');
       }
       let body = '';
       req.setEncoding('utf8');
@@ -37,8 +41,8 @@ async function serve(socket: string, account: WebAccount, api: ReturnType<typeof
       checkAccount(account, webAccount(message.account));
       const task = queue.then(async () => {
         if (res.destroyed || signal.aborted) return;
-        const app = await api.app(message.operation, allowCreation);
-        res.end(JSON.stringify({ app }));
+        const value = await run(message.operation, message.teamId);
+        res.end(JSON.stringify({ value }));
       });
       queue = task.catch(() => {});
       await task;
@@ -51,7 +55,7 @@ async function serve(socket: string, account: WebAccount, api: ReturnType<typeof
   server.listen(socket);
   await once(server, 'listening');
   try {
-    console.log(`Session ready (${allowCreation ? 'app creation enabled' : 'read-only'}). In another terminal run:\nexport APPLE_WEB_SOCKET='${socket.replaceAll("'", "'\\''")}'`);
+    console.log(`Session ready (${access}). In another terminal run:\nexport APPLE_WEB_SOCKET='${socket.replaceAll("'", "'\\''")}'`);
     console.log('Press Ctrl+C or close the browser to end the session.');
     if (!signal.aborted) await once(signal, 'abort');
   } finally {
@@ -60,11 +64,37 @@ async function serve(socket: string, account: WebAccount, api: ReturnType<typeof
   }
 }
 
+async function manageDeveloperKey(portal: Portal, action: string, kind: 'apnsKey' | 'signInKey', ask: (label: string) => Promise<string>) {
+  if (action === 'create') {
+    const name = await ask('Developer key name: ');
+    const bundleId = kind === 'signInKey' ? await ask('Primary app’s opaque bundle resource ID (not the bundle identifier): ') : undefined;
+    const scope = kind === 'apnsKey' ? 'team-wide APNs access to sandbox and production' : 'Sign in with Apple access for the selected bundle';
+    if (await ask(`Grant ${scope} on team ${portal.teamId}? Type CREATE to proceed: `) !== 'CREATE') return;
+    const id = await createDeveloperKey(portal, kind, name, bundleId);
+    console.log(`Created key ${id}. Download it directly from the Developer portal.`);
+  } else {
+    const id = await ask('Developer key ID: ');
+    if (!/^[a-zA-Z0-9]+$/.test(id)) throw new WebFailure('Invalid developer key ID.');
+    if (await ask(`Permanent revocation on team ${portal.teamId}. Type REVOKE ${id} to proceed: `) !== `REVOKE ${id}`) return;
+    await revokeDeveloperKey(portal, kind, id);
+    console.log('Verified key revocation.');
+  }
+}
+
 async function main(args: string[]) {
-  const [command, flag] = args;
+  const [command, ...flags] = args;
   if (!command || command === '--help') return console.log(help);
-  if (!['login', 'create-team-key', 'revoke-team-key'].includes(command) || args.length > 2 ||
-    (flag !== undefined && (command !== 'login' || flag !== '--allow-app-creation'))) throw new WebFailure(help);
+  const developerKey = /^(create|revoke)-(apns|sign-in)-key$/.exec(command);
+  const developer = flags.includes('--developer') || !!developerKey;
+  const permissions = {
+    createApps: flags.includes('--allow-app-creation'),
+    createIdentifiers: flags.includes('--allow-identifier-creation'),
+    addAssignments: flags.includes('--allow-assignments'),
+  };
+  if (command === 'login') {
+    if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments'].includes(flag)) ||
+      (!developer && (permissions.createIdentifiers || permissions.addAssignments))) throw new WebFailure(help);
+  } else if (flags.length || (!developerKey && !['create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === 'win32') throw new WebFailure('Run apple-web in an interactive macOS or Linux terminal.');
   const directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
   const terminal = createInterface({ input: stdin, output: stdout });
@@ -93,13 +123,26 @@ async function main(args: string[]) {
       console.log(`Signed in as ${JSON.stringify(account.account)}. App Store Connect provider: ${account.providerId}`);
       if (await ask('Confirm by typing the numeric provider ID: ') !== String(account.providerId)) throw new WebFailure('Provider not confirmed.');
       const api = iris(browser, account);
-      if (command === 'login') {
+      let portal: Portal | undefined;
+      if (developer) {
+        await ask('In the same window, open https://developer.apple.com/account/ in a second tab. Sign in and press Enter here. ');
+        const teams = await developerTeams(browser);
+        for (const team of teams) console.log(team.teamId, JSON.stringify(team.name));
+        const teamId = await ask('Type the Developer Program team ID to use: ');
+        if (teams.filter(team => team.teamId === teamId).length !== 1) throw new WebFailure('Developer team not confirmed.');
+        const access = developerKey ? 'keys' : permissions.createIdentifiers || permissions.addAssignments ? 'identifiers' : 'read';
+        portal = developerPortal(browser, account, teamId, access);
+      }
+      if (developerKey && portal) {
+        await manageDeveloperKey(portal, developerKey[1], developerKey[2] === 'apns' ? 'apnsKey' : 'signInKey', ask);
+      } else if (command === 'login') {
         const bundleId = await ask('Optional: enter an existing bundle ID to verify read access, or press Enter to skip: ');
         if (bundleId) {
           const app = await api.app({ operation: 'find', bundleId }, false);
           console.log(app ? 'Verified read access to the selected app.' : 'No matching app visible to this provider.');
         }
-        await serve(join(directory, 'session.sock'), account, api, flag === '--allow-app-creation', controller.signal);
+        const access = flags.filter(flag => flag.startsWith('--allow-')).join(' ') || 'read-only';
+        await serve(join(directory, 'session.sock'), account, webOperations(api, portal, permissions), access, controller.signal);
       } else if (command === 'create-team-key') {
         const nickname = await ask('Team key name: ');
         const role = (await ask('Role (e.g. DEVELOPER): ')).toUpperCase();

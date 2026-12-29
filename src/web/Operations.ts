@@ -1,0 +1,49 @@
+import { assignments, type AssignmentProps } from './Assignments.js';
+import { identifiers, type IdentifierKind, type IdentifierProps, type IdentifierRecord } from './Identifiers.js';
+import { WebFailure, type AppRecord, type AppRequest, type iris } from './Iris.js';
+import { listKeys, type KeyKind, type KeyRecord } from './Keys.js';
+import type { Portal } from './Portal.js';
+
+// The socket carries named operations, never arbitrary portal URLs, headers or key actions.
+export type WebRequest = AppRequest
+  | { operation: 'listKeys'; kind: KeyKind }
+  | { operation: 'listIdentifiers'; kind: IdentifierKind }
+  | { operation: 'createIdentifier'; kind: IdentifierKind; props: IdentifierProps }
+  | { operation: 'hasAssignment' | 'addAssignment'; props: AssignmentProps };
+
+export type WebResult = AppRecord | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | boolean | undefined;
+
+export interface Permissions {
+  createApps: boolean;
+  createIdentifiers: boolean;
+  addAssignments: boolean;
+}
+
+export function webOperations(api: ReturnType<typeof iris>, portal: Portal | undefined, permissions: Permissions) {
+  const registry = portal && identifiers(portal);
+  const links = portal && assignments(portal);
+  return async (request: WebRequest, teamId?: string): Promise<WebResult> => {
+    switch (request.operation) {
+      case 'find': case 'get': case 'create': return api.app(request, permissions.createApps);
+      case 'listKeys':
+        if (request.kind === 'apiKey') return listKeys(request.kind, undefined, api.getKeyPage);
+        break;
+    }
+    if (!portal || !registry || !links || teamId !== portal.teamId) {
+      throw new WebFailure('Use apple-web login --developer and set teamId to the confirmed Developer Program team ID.');
+    }
+    switch (request.operation) {
+      case 'listKeys': return listKeys(request.kind, portal, api.getKeyPage);
+      case 'listIdentifiers': return registry.list(request.kind);
+      case 'createIdentifier':
+        if (!permissions.createIdentifiers) throw new WebFailure('Identifier creation requires --allow-identifier-creation.');
+        return registry.create(request.kind, request.props);
+      case 'hasAssignment': return links.has(request.props);
+      case 'addAssignment':
+        if (!permissions.addAssignments) throw new WebFailure('Adding capability assignments requires --allow-assignments.');
+        await links.add(request.props);
+        return true;
+      default: throw new WebFailure('Unsupported web operation.');
+    }
+  };
+}

@@ -1,13 +1,36 @@
 import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
+import * as Output from 'alchemy/Output';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect, Layer } from 'effect';
+import { AppGroup, AppGroupProvider } from './AppGroup.js';
+import { BundleIdAssignment, BundleIdAssignmentProvider } from './BundleIdAssignment.js';
+import { ICloudContainer, ICloudContainerProvider } from './ICloudContainer.js';
+import { ServiceId, ServiceIdProvider } from './ServiceId.js';
+import type { KeyKind } from './Keys.js';
 import type { AppProps, AppRecord } from './Iris.js';
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from './Session.js';
 
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
 export type { AppProps, AppRecord, WebAccount } from './Iris.js';
+export type { IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
+export type { KeyKind, KeyRecord } from './Keys.js';
+export type { AssignmentProps } from './Assignments.js';
+export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId };
+
+function lookupKey(kind: KeyKind) {
+  return ({ id }: { id: string | Output.Output<string> }) => Output.asOutput(id).pipe(
+    Output.mapEffect((id: string) => AppleWebApi.use(client => client.findKey(kind, id)).pipe(
+      Effect.flatMap(key => key ? Effect.succeed(key) : fail('No matching Apple key.')),
+      Effect.orDie,
+    )),
+  );
+}
+
+export const ApnsKey = { lookup: lookupKey('apnsKey') };
+export const SignInKey = { lookup: lookupKey('signInKey') };
+export const ApiKey = { lookup: lookupKey('apiKey') };
 
 export class Providers extends Provider.ProviderCollection<Providers>()('AppStoreConnect.Web') {}
 
@@ -52,8 +75,8 @@ const AppProvider = () => Provider.effect(App, Effect.map(AppleWebApi, client =>
 } satisfies Provider.ProviderServiceInput<App>)));
 
 export function providers(options: WebOptions) {
-  return Layer.effect(Providers, Provider.collection([App])).pipe(
-    Layer.provide(AppProvider()),
+  return Layer.effect(Providers, Provider.collection([App, AppGroup, ServiceId, ICloudContainer, BundleIdAssignment])).pipe(
+    Layer.provide([AppProvider(), AppGroupProvider(), ServiceIdProvider(), ICloudContainerProvider(), BundleIdAssignmentProvider()]),
     Layer.provideMerge(Layer.succeed(AppleWebApi, webClient(options))),
   );
 }
