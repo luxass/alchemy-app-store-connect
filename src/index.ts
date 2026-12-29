@@ -1,4 +1,5 @@
 export { providers, Providers } from './Providers.js';
+export { uploadAsset, assetStatus, AssetUploadError, type AssetInputs, type AssetKind, type AssetReceipt } from './Assets.js';
 export { query, action, type QueryId, type ActionId } from './operations.js';
 export * from './generated/index.js';
 export { AppleApi } from './AppleApi.js';
