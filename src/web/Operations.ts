@@ -1,4 +1,5 @@
 import { assignments, type AssignmentLookup, type AssignmentProps } from './Assignments.js';
+import { readDomains, updateDomains, type DomainProps, type DomainRecord } from './DomainGraph.js';
 import { identifiers, listBundleIds, type BundleRecord, type IdentifierKind, type IdentifierProps, type IdentifierRecord } from './Identifiers.js';
 import { WebFailure, type AppRecord, type AppRequest, type iris } from './Iris.js';
 import { listKeys, type KeyKind, type KeyRecord } from './Keys.js';
@@ -7,18 +8,21 @@ import type { Portal } from './Portal.js';
 // The socket carries named operations, never arbitrary portal URLs, headers or key actions.
 export type WebRequest = AppRequest
   | { operation: 'listBundleIds' }
+  | { operation: 'getServiceIdDomains'; serviceId: string }
+  | { operation: 'updateServiceIdDomains'; props: DomainProps; expectedRevision: string }
   | { operation: 'listKeys'; kind: KeyKind }
   | { operation: 'listIdentifiers'; kind: IdentifierKind }
   | { operation: 'createIdentifier'; kind: IdentifierKind; props: IdentifierProps }
   | { operation: 'listAssignments'; props: AssignmentLookup }
   | { operation: 'hasAssignment' | 'addAssignment'; props: AssignmentProps };
 
-export type WebResult = AppRecord | BundleRecord[] | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | boolean | undefined;
+export type WebResult = AppRecord | DomainRecord | BundleRecord[] | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | boolean | undefined;
 
 export interface Permissions {
   createApps: boolean;
   createIdentifiers: boolean;
   addAssignments: boolean;
+  replaceDomains: boolean;
 }
 
 export function webOperations(api: ReturnType<typeof iris>, portal: Portal | undefined, permissions: Permissions) {
@@ -37,6 +41,11 @@ export function webOperations(api: ReturnType<typeof iris>, portal: Portal | und
     switch (request.operation) {
       case 'listKeys': return listKeys(request.kind, portal, api.getKeyPage);
       case 'listBundleIds': return listBundleIds(portal);
+      case 'getServiceIdDomains': return readDomains(portal, request.serviceId);
+      case 'updateServiceIdDomains':
+        if (!permissions.replaceDomains) throw new WebFailure('Domain replacement requires --allow-service-id-domains.');
+        if (typeof request.expectedRevision !== 'string' || !request.expectedRevision) throw new WebFailure('Read the Services ID before updating it.');
+        return updateDomains(portal, request.props, request.expectedRevision);
       case 'listIdentifiers': return registry.list(request.kind);
       case 'createIdentifier':
         if (!permissions.createIdentifiers) throw new WebFailure('Identifier creation requires --allow-identifier-creation.');

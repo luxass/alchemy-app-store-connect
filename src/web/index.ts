@@ -8,6 +8,7 @@ import { AppGroup, AppGroupProvider } from './AppGroup.js';
 import { BundleIdAssignment, BundleIdAssignmentProvider } from './BundleIdAssignment.js';
 import { ICloudContainer, ICloudContainerProvider } from './ICloudContainer.js';
 import { ServiceId, ServiceIdProvider } from './ServiceId.js';
+import { ServiceIdDomains, ServiceIdDomainsProvider } from './ServiceIdDomains.js';
 import type { KeyKind } from './Keys.js';
 import type { AppProps, AppRecord } from './Iris.js';
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from './Session.js';
@@ -17,7 +18,8 @@ export type { AppProps, AppRecord, WebAccount } from './Iris.js';
 export type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 export type { KeyKind, KeyRecord } from './Keys.js';
 export type { AssignmentLookup, AssignmentProps } from './Assignments.js';
-export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId };
+export type { DomainProps, DomainRecord } from './DomainGraph.js';
+export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId, ServiceIdDomains };
 
 function lookupKey(kind: KeyKind) {
   return ({ id }: { id: string | Output.Output<string> }) => Output.asOutput(id).pipe(
@@ -85,8 +87,13 @@ const AppProvider = () => Provider.effect(App, Effect.map(AppleWebApi, client =>
 } satisfies Provider.ProviderServiceInput<App>)));
 
 export function providers(options: WebOptions) {
-  return Layer.effect(Providers, Provider.collection([App, AppGroup, ServiceId, ICloudContainer, BundleIdAssignment])).pipe(
-    Layer.provide([AppProvider(), AppGroupProvider(), ServiceIdProvider(), ICloudContainerProvider(), BundleIdAssignmentProvider()]),
+  return Layer.effect(Providers, Provider.collection([
+    App, AppGroup, ServiceId, ServiceIdDomains, ICloudContainer, BundleIdAssignment,
+  ])).pipe(
+    Layer.provide([
+      AppProvider(), AppGroupProvider(), ServiceIdProvider(), ServiceIdDomainsProvider(),
+      ICloudContainerProvider(), BundleIdAssignmentProvider(),
+    ]),
     Layer.provideMerge(Layer.succeed(AppleWebApi, webClient(options))),
   );
 }

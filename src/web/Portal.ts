@@ -12,6 +12,7 @@ export interface Portal {
   readonly teamId: string;
   legacy(path: string, fields: Record<string, string>): Promise<unknown>;
   legacyJson(path: string, body: object): Promise<unknown>;
+  serviceDetail(serviceId: string): Promise<unknown>;
   request(path: string, method?: 'GET' | 'POST' | 'PATCH', body?: object): Promise<unknown>;
 }
 
@@ -65,6 +66,13 @@ export function developerPortal(browser: Browser, account: WebAccount, teamId: s
     legacyJson(path, body) {
       if (path !== '/account/auth/key/v2/create') throw new WebFailure('Unsupported Developer portal action.');
       return run({ path: legacyBase + path, format: 'json', method: 'POST', read: false, body: JSON.stringify({ ...body, teamId }) });
+    },
+    serviceDetail(serviceId) {
+      if (typeof serviceId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(serviceId)) throw new WebFailure('Expected a Services ID resource ID.');
+      // Unlike capability assignment reads, Services ID details take includes in the URL.
+      const include = 'bundleIdCapabilities,bundleIdCapabilities.capability,bundleIdCapabilities.appConsentBundleId';
+      return run({ path: apiBase + '/bundleIds/' + serviceId + '?include=' + include,
+        method: 'POST', format: 'api', read: true, body: JSON.stringify({ teamId }) });
     },
     request(path, method = 'GET', body) {
       const [route, query = ''] = path.split('?');

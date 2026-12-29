@@ -205,6 +205,33 @@ yield* Web.BundleIdAssignment('SharedAccess', {
 
 `bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. If Apple omits exact counts or returns incomplete settings, make the assignment in the Developer portal instead. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
 
+### Sign in with Apple domains
+
+`Web.ServiceIdDomains` manages the full list of domains and return URLs on an existing Services ID. First enable Sign in with Apple and select the primary app in the Developer portal. This resource cannot enable the capability or change the primary app.
+
+Inspect the current lists with a read-only session before you adopt them:
+
+```ts
+const service = await Effect.runPromise(client.findIdentifier('serviceId', 'com.example.signin'));
+if (!service) throw new Error('Services ID not found');
+const current = await Effect.runPromise(client.getServiceIdDomains(service.id));
+```
+
+Use the opaque Apple resource IDs in the stack. Include **every domain and return URL you want to keep**. The first deployment requires adoption. Leave secrets out of URLs because Alchemy stores this configuration in state.
+
+```ts
+yield* Web.ServiceIdDomains('SignIn', {
+  serviceId: service.id,
+  primaryBundleId: current.primaryBundleId,
+  domains: ['login.example.com'],
+  returnUrls: ['https://login.example.com/apple/callback'],
+});
+```
+
+Use nonempty lists. Each return URL must use HTTPS and match a listed host exactly. The provider rejects credentials and fragments in URLs. To allow changes, start `apple-web login --developer --allow-service-id-domains` and confirm `REPLACE` in the terminal. The other write flags do not authorize domain changes.
+
+Apple replaces the capability configuration. The provider checks its revision before writing and verifies the result. Do not edit the same Services ID concurrently. If verification fails, inspect the portal before retrying. Removing the resource from the stack retains the configuration.
+
 ### Key metadata and interactive commands
 
 `Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys('apiKey')`, `client.listKeys('apnsKey')` or `client.listKeys('signInKey')`. Only the last two require a Developer Program team. The CLI never serves key mutations over the socket.

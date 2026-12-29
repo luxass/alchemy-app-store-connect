@@ -15,7 +15,7 @@ import { webOperations } from './Operations.js';
 import { developerPortal, developerTeams, type Portal } from './Portal.js';
 import { webClient, type AppleWebError } from './Session.js';
 
-const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments]]
+const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]]
        apple-web check [--developer]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
@@ -123,12 +123,13 @@ async function main(args: string[]) {
     createApps: flags.includes('--allow-app-creation'),
     createIdentifiers: flags.includes('--allow-identifier-creation'),
     addAssignments: flags.includes('--allow-assignments'),
+    replaceDomains: flags.includes('--allow-service-id-domains'),
   };
   if (command === 'check') {
     if (flags.length > 1 || (flags.length && !developer)) throw new WebFailure(help);
   } else if (command === 'login') {
-    if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments'].includes(flag)) ||
-      (!developer && (permissions.createIdentifiers || permissions.addAssignments))) throw new WebFailure(help);
+    if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
+      (!developer && (permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains))) throw new WebFailure(help);
   } else if (flags.length || (!developerKey && !['create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === 'win32') throw new WebFailure('Run apple-web in an interactive macOS or Linux terminal.');
   let directory: string | undefined;
@@ -170,7 +171,11 @@ async function main(args: string[]) {
         for (const team of teams) console.log(team.teamId, JSON.stringify(team.name));
         const teamId = await ask('Type the Developer Program team ID to use: ');
         if (teams.filter(team => team.teamId === teamId).length !== 1) throw new WebFailure('Developer team not confirmed.');
-        const access = developerKey ? 'keys' : permissions.createIdentifiers || permissions.addAssignments ? 'identifiers' : 'read';
+        if (permissions.replaceDomains && await ask('Allow replacing complete Sign in with Apple domain and return URL lists? Type REPLACE to proceed: ') !== 'REPLACE') {
+          throw new WebFailure('Services ID domain changes not confirmed.');
+        }
+        const writable = permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
+        const access = developerKey ? 'keys' : writable ? 'identifiers' : 'read';
         portal = developerPortal(browser, account, teamId, access);
       }
       if (developerKey && portal) {

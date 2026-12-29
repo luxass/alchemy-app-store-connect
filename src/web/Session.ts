@@ -3,6 +3,7 @@ import { request } from 'node:http';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { Context, Data, Effect } from 'effect';
 import type { AssignmentLookup, AssignmentProps } from './Assignments.js';
+import type { DomainProps, DomainRecord } from './DomainGraph.js';
 import type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from './Iris.js';
 import type { KeyKind, KeyRecord } from './Keys.js';
@@ -72,6 +73,10 @@ export function webClient(options: WebOptions) {
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: 'find', bundleId }),
     getApp: (id: string) => run<AppRecord>({ operation: 'get', id }),
     createApp: (props: AppProps) => run<AppRecord>({ operation: 'create', props }),
+    getServiceIdDomains: (serviceId: string) => run<DomainRecord>({ operation: 'getServiceIdDomains', serviceId }),
+    updateServiceIdDomains: (props: DomainProps, expectedRevision: string) => run<DomainRecord>({
+      operation: 'updateServiceIdDomains', props, expectedRevision,
+    }),
     listBundleIds,
     findBundleId: (identifier: string, platform?: string) => listBundleIds().pipe(
       Effect.flatMap(rows => {
