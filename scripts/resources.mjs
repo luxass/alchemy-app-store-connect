@@ -22,7 +22,9 @@ function modules(directory, resources) {
 }
 
 export function generateResources(spec, routes) {
-  const { resources, lookups } = instances(spec);
+  const { resources, lookups: byId } = instances(spec);
+  // Media sets support three alternative localization parents and keep their original ID lookup.
+  const lookups = byId.filter(({ name }) => name !== 'AppScreenshotSet' && name !== 'AppPreviewSet');
   const edges = relationships(spec);
   const all = [...resources, ...edges];
   const names = [...all, ...lookups].map(r => r.name);
@@ -33,7 +35,7 @@ export function generateResources(spec, routes) {
     const kind = id.split('_').at(-1);
     if (method === 'GET') {
       assert(['getCollection', 'getInstance', 'getToOneRelated', 'getToManyRelated', 'getToOneRelationship', 'getToManyRelationship', 'getMetrics'].includes(kind), 'Unclassified read: ' + id);
-      if (kind === 'getInstance') assert(used.has(id) || ['apps_getInstance', 'bundleIds_getInstance', 'betaGroups_getInstance'].includes(id), id);
+      if (kind === 'getInstance') assert(used.has(id) || ['apps_getInstance', 'bundleIds_getInstance', 'betaGroups_getInstance', 'appPreviewSets_getInstance', 'appScreenshotSets_getInstance'].includes(id), id);
     } else {
       assert(['createInstance', 'updateInstance', 'deleteInstance', 'createToManyRelationship', 'deleteToManyRelationship', 'replaceToManyRelationship', 'updateToOneRelationship'].includes(kind), 'Unclassified mutation: ' + id);
     }

@@ -1,6 +1,8 @@
 import * as Provider from 'alchemy/Provider';
 import { Layer } from 'effect';
 import { App, AppProvider } from './App.js';
+import { AppPreviewSet, AppPreviewSetProvider } from './AppPreviewSet.js';
+import { AppScreenshotSet, AppScreenshotSetProvider } from './AppScreenshotSet.js';
 import { AppleApi, configuredClient } from './AppleApi.js';
 import { BetaGroup, BetaGroupProvider } from './BetaGroup.js';
 import { BundleId, BundleIdProvider } from './BundleId.js';
@@ -16,11 +18,11 @@ export function providers(credentials?: AppleCredentials | AppleClient) {
     : Layer.succeed(AppleApi, credentials instanceof AppleClient ? credentials : new AppleClient(credentials));
 
   return Layer.effect(Providers, Provider.collection([
-    App, BundleId, BundleIdCapability, BetaGroup, ...Generated.resources,
+    App, BundleId, BundleIdCapability, BetaGroup, AppPreviewSet, AppScreenshotSet, ...Generated.resources,
   ])).pipe(
     Layer.provide([
       AppProvider(), BundleIdProvider(), BundleIdCapabilityProvider(), BetaGroupProvider(),
-      ...Generated.providers(),
+      AppPreviewSetProvider(), AppScreenshotSetProvider(), ...Generated.providers(),
     ]),
     Layer.provideMerge(client),
   );

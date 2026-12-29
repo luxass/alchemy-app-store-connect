@@ -17,7 +17,7 @@ Resource outputs and lookups expose Apple attributes directly. For example, use 
 
 ## Resource coverage
 
-The package registers 85 native resources. The four above have handwritten providers. The [generated exports](src/generated/index.ts) include 42 more resources that support creation, 27 that manage existing records only, and 12 relationships. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.
+The public provider registers 95 native resources. The four above and the two media set resources have handwritten providers. The [generated exports](src/generated/index.ts) include 43 more resources that support creation, 34 that manage existing records only, and 12 relationships. Another 107 exports support read-only lookup. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.
 
 ```ts
 const app = Apple.App.lookup({ bundleId: 'com.example.app' });
@@ -54,7 +54,37 @@ const ping = Apple.action('webhookPings_createInstance', {
 }).pipe(Effect.provideService(Apple.AppleApi, client));
 ```
 
-Run the Effect only when you intend to send the request. The provider does not schedule submissions, revocations, bulk replacements or upload finalization during drift checks. The action interface covers individual API calls, not multi-step workflows such as transferring an asset to an upload URL.
+Run the Effect only when you intend to send the request. The provider does not schedule submissions, revocations, bulk replacements or upload finalization during drift checks. The action interface covers individual API calls. For file transfers, use `uploadAsset` instead.
+
+### Screenshots, previews and other media
+
+`AppScreenshotSet` and `AppPreviewSet` support lookup by Apple ID or by localization and display type. To create a set in a stack, specify the localization's resource type and ID:
+
+```ts
+const screenshots = yield* Apple.AppScreenshotSet('EnglishScreenshots', {
+  parentType: 'appStoreVersionLocalizations',
+  parentId: localization.id,
+  screenshotDisplayType: 'APP_IPHONE_67',
+});
+```
+
+The other supported parents are `appCustomProductPageLocalizations` and `appStoreVersionExperimentTreatmentLocalizations`. Use `previewType` instead of `screenshotDisplayType` for previews. Existing sets require adoption. Removal retains the set and its contents.
+
+Upload a file **outside the stack** with the resolved Apple set ID. Each run reserves a new asset. This example assumes `client` is an authenticated `AppleClient`:
+
+```ts
+const receipt = await Effect.runPromise(Apple.uploadAsset('appScreenshots', {
+  file: './screenshots/home.png', appScreenshotSetId: setId,
+}).pipe(Effect.provideService(Apple.AppleApi, client)));
+
+const status = await Effect.runPromise(Apple.assetStatus('appScreenshots', receipt.id).pipe(
+  Effect.provideService(Apple.AppleApi, client),
+));
+```
+
+For video, use `appPreviews` with `appPreviewSetId`. See [AssetInputs](src/generated/Assets.ts) for all 22 file families. Build and background asset uploads use different checksum protocols and are not included.
+
+The uploader sends the file name and size to Apple, validates all byte ranges, streams the file and commits the reservation. It only sends bytes to HTTPS `store-<digits>.blobstore.apple.com` hosts with supported upload headers. It never forwards the API token to storage. Other hosts or headers stop the transfer. Apple may still be processing a committed asset. Check `state` and `videoState` before publishing. If a transfer fails, inspect the reservation before retrying. The provider does not delete or replay it automatically.
 
 ## Public client
 
