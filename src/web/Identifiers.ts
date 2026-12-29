@@ -8,6 +8,12 @@ export interface IdentifierRecord {
   name: string;
 }
 
+export interface BundleRecord extends IdentifierRecord {
+  teamId: string;
+  platform: string;
+  wildcard?: boolean;
+}
+
 export type IdentifierProps = Pick<IdentifierRecord, 'identifier' | 'name'>;
 const appGroups = '/account/ios/identifiers/';
 
@@ -74,6 +80,25 @@ function completeCollection(value: unknown): unknown[] {
     throw new WebFailure('Incomplete Developer Portal identifier list. Check the selected team and paging totals.');
   }
   return data;
+}
+
+// This list is scoped to the Developer team, unlike the JWT-based public BundleId.
+export async function listBundleIds(portal: Portal): Promise<BundleRecord[]> {
+  const response = await portal.request('/bundleIds?limit=1000&sort=name&filter[platform]=IOS,MACOS');
+  const ids = new Set<string>();
+  return completeCollection(response).map(row => {
+    const resource = record(row);
+    const id = field(resource.id);
+    const attrs = record(resource.attributes);
+    const platform = field(attrs.platform);
+    if (resource.type !== 'bundleIds' || ids.has(id) || platform === 'SERVICES' ||
+      (attrs.teamId !== undefined && attrs.teamId !== portal.teamId)) {
+      throw new WebFailure('Unexpected bundle ID in Developer portal response.');
+    }
+    ids.add(id);
+    return { id, identifier: field(attrs.identifier), name: field(attrs.name), teamId: portal.teamId, platform,
+      ...(typeof attrs.wildcard === 'boolean' && { wildcard: attrs.wildcard }) };
+  });
 }
 
 async function listModern(portal: Portal, kind: 'serviceId' | 'iCloudContainer', hidden = false) {

@@ -1,18 +1,19 @@
 import { assignments, type AssignmentLookup, type AssignmentProps } from './Assignments.js';
-import { identifiers, type IdentifierKind, type IdentifierProps, type IdentifierRecord } from './Identifiers.js';
+import { identifiers, listBundleIds, type BundleRecord, type IdentifierKind, type IdentifierProps, type IdentifierRecord } from './Identifiers.js';
 import { WebFailure, type AppRecord, type AppRequest, type iris } from './Iris.js';
 import { listKeys, type KeyKind, type KeyRecord } from './Keys.js';
 import type { Portal } from './Portal.js';
 
 // The socket carries named operations, never arbitrary portal URLs, headers or key actions.
 export type WebRequest = AppRequest
+  | { operation: 'listBundleIds' }
   | { operation: 'listKeys'; kind: KeyKind }
   | { operation: 'listIdentifiers'; kind: IdentifierKind }
   | { operation: 'createIdentifier'; kind: IdentifierKind; props: IdentifierProps }
   | { operation: 'listAssignments'; props: AssignmentLookup }
   | { operation: 'hasAssignment' | 'addAssignment'; props: AssignmentProps };
 
-export type WebResult = AppRecord | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | boolean | undefined;
+export type WebResult = AppRecord | BundleRecord[] | IdentifierRecord[] | IdentifierRecord | KeyRecord[] | AssignmentProps[] | boolean | undefined;
 
 export interface Permissions {
   createApps: boolean;
@@ -35,6 +36,7 @@ export function webOperations(api: ReturnType<typeof iris>, portal: Portal | und
     }
     switch (request.operation) {
       case 'listKeys': return listKeys(request.kind, portal, api.getKeyPage);
+      case 'listBundleIds': return listBundleIds(portal);
       case 'listIdentifiers': return registry.list(request.kind);
       case 'createIdentifier':
         if (!permissions.createIdentifiers) throw new WebFailure('Identifier creation requires --allow-identifier-creation.');

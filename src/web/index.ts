@@ -14,7 +14,7 @@ import { AppleWebApi, AppleWebError, webClient, type WebOptions } from './Sessio
 
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
 export type { AppProps, AppRecord, WebAccount } from './Iris.js';
-export type { IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
+export type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 export type { KeyKind, KeyRecord } from './Keys.js';
 export type { AssignmentLookup, AssignmentProps } from './Assignments.js';
 export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId };
@@ -27,6 +27,16 @@ function lookupKey(kind: KeyKind) {
     )),
   );
 }
+
+export const BundleId = {
+  lookup: ({ identifier, platform }: { identifier: string | Output.Output<string>; platform?: string }) =>
+    Output.asOutput(identifier).pipe(Output.mapEffect((value: string) =>
+      AppleWebApi.use(client => client.findBundleId(value, platform)).pipe(
+        Effect.flatMap(bundle => bundle ? Effect.succeed(bundle) : fail('No matching Developer portal bundle ID.')),
+        Effect.orDie,
+      ),
+    )),
+};
 
 export const ApnsKey = { lookup: lookupKey('apnsKey') };
 export const SignInKey = { lookup: lookupKey('signInKey') };

@@ -3,7 +3,7 @@ import { request } from 'node:http';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { Context, Data, Effect } from 'effect';
 import type { AssignmentLookup, AssignmentProps } from './Assignments.js';
-import type { IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
+import type { BundleRecord, IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from './Iris.js';
 import type { KeyKind, KeyRecord } from './Keys.js';
 import type { WebRequest, WebResult } from './Operations.js';
@@ -64,6 +64,7 @@ export function webClient(options: WebOptions) {
     catch: error => new AppleWebError({ message: error instanceof WebFailure ? error.message :
       'Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.' }),
   });
+  const listBundleIds = () => run<BundleRecord[]>({ operation: 'listBundleIds' });
   const listIdentifiers = (kind: IdentifierKind) => run<IdentifierRecord[]>({ operation: 'listIdentifiers', kind });
   const listKeys = (kind: KeyKind) => run<KeyRecord[]>({ operation: 'listKeys', kind });
   return {
@@ -71,6 +72,14 @@ export function webClient(options: WebOptions) {
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: 'find', bundleId }),
     getApp: (id: string) => run<AppRecord>({ operation: 'get', id }),
     createApp: (props: AppProps) => run<AppRecord>({ operation: 'create', props }),
+    listBundleIds,
+    findBundleId: (identifier: string, platform?: string) => listBundleIds().pipe(
+      Effect.flatMap(rows => {
+        const matches = rows.filter(row => row.identifier === identifier && (platform === undefined || row.platform === platform));
+        if (matches.length > 1) return Effect.fail(new AppleWebError({ message: 'Ambiguous bundle ID. Specify a unique platform.' }));
+        return Effect.succeed(matches.at(0));
+      }),
+    ),
     listIdentifiers,
     findIdentifier: (kind: IdentifierKind, identifier: string) => listIdentifiers(kind).pipe(
       Effect.map(rows => rows.find(row => row.identifier === identifier)),

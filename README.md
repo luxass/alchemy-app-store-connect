@@ -180,6 +180,8 @@ for (const kind of ['appGroup', 'serviceId', 'iCloudContainer'] as const) {
 
 Use `Web.AppGroup`, `Web.ServiceId` and `Web.ICloudContainer` for registration. Each accepts `{ identifier, name }` and supports `.lookup({ identifier })`. The provider checks for existing records, requires adoption and retains records on removal. It does not rename them. The iCloud list includes hidden containers because they reserve their identifiers. Use the public `Apple.MerchantId` resource for merchant registration.
 
+For bundle ID discovery, use `client.listBundleIds()` or `client.findBundleId('com.example.app')`. In a stack, `Web.BundleId.lookup({ identifier: 'com.example.app' })` reads from the selected Developer Program team. Supply `platform` if the identifier alone is ambiguous. Use the public `Apple.BundleId` for registration.
+
 To inspect all links for one capability without changing it, use the bundle’s opaque Apple resource ID:
 
 ```ts

@@ -96,6 +96,7 @@ async function checkAccess(developer: boolean, ask: (label: string) => Promise<s
     ['Team API keys', client.listKeys('apiKey')],
   ];
   if (developer) reads.push(
+    ['Bundle IDs', client.listBundleIds()],
     ['App Groups', client.listIdentifiers('appGroup')],
     ['Services IDs', client.listIdentifiers('serviceId')],
     ['iCloud containers', client.listIdentifiers('iCloudContainer')],
