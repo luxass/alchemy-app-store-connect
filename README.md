@@ -13,6 +13,8 @@ Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). S
 
 All four resources default to retention. Existing matches require explicit adoption before the provider can change them.
 
+Resource outputs expose Apple attributes directly. For example, use `bundle.id`, `bundle.identifier` and `bundle.platform`. The public client returns the original JSON:API documents.
+
 ## Public client
 
 ```ts

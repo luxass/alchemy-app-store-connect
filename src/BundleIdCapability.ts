@@ -1,21 +1,28 @@
+import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect, Stream } from 'effect';
 import { AppleApi } from './AppleApi.js';
 import type { AppleClient, Schemas } from './client.js';
-import { changes, fail, missing, observed, ownership, unique } from './observed.js';
+import { unique } from './Pagination.js';
+import { changes, fail, missing, validateIdentity } from './ResourceState.js';
 import type { Providers } from './Providers.js';
 
 export type BundleIdCapabilityProps = Schemas['BundleIdCapabilityCreateRequest']['data']['attributes'] & { bundleId: string };
 type CapabilityLookup = Pick<BundleIdCapabilityProps, 'bundleId' | 'capabilityType'>;
-type CapabilityAttributes = Pick<Schemas['BundleIdCapability'], 'id' | 'type' | 'attributes'> & { bundleId: string };
+type CapabilityAttributes = NonNullable<Schemas['BundleIdCapability']['attributes']> & { id: string; bundleId: string };
 
 export type BundleIdCapability = Resource<
   'AppStoreConnect.BundleIdCapability', BundleIdCapabilityProps, CapabilityAttributes, never, Providers, CapabilityLookup
 >;
 export const BundleIdCapability = Resource<BundleIdCapability>('AppStoreConnect.BundleIdCapability', {
   defaultRemovalPolicy: 'retain',
+});
+
+const toAttributes = Effect.fn(function* (record: Schemas['BundleIdCapability'], bundleId: string, expectedId?: string) {
+  yield* validateIdentity(record, 'bundleIdCapabilities', expectedId);
+  return { ...record.attributes, id: record.id, bundleId };
 });
 
 // There is no capability GET by ID. Apple can reject the related endpoint even when include works.
@@ -43,14 +50,14 @@ const findCapability = Effect.fn(function* (client: AppleClient, { bundleId, cap
     }
   }
   const match = yield* unique('BundleIdCapability', matches);
-  if (match) return { ...yield* observed(match, 'bundleIdCapabilities'), bundleId };
+  if (match) return yield* toAttributes(match, bundleId);
 });
 
 const settingsPatch = Effect.fn(function* (props: BundleIdCapabilityProps, output: CapabilityAttributes) {
-  if (props.bundleId !== output.bundleId || props.capabilityType !== output.attributes?.capabilityType) {
+  if (props.bundleId !== output.bundleId || props.capabilityType !== output.capabilityType) {
     return yield* fail('Cannot change the bundle or capability type of BundleIdCapability');
   }
-  return changes({ settings: props.settings }, output.attributes);
+  return changes({ settings: props.settings }, output);
 });
 
 export const BundleIdCapabilityProvider = () => Provider.effect(BundleIdCapability, Effect.map(AppleApi, client => ({
@@ -58,8 +65,10 @@ export const BundleIdCapabilityProvider = () => Provider.effect(BundleIdCapabili
   lookup: props => findCapability(client, props),
   read: Effect.fn(function* ({ olds, output }) {
     const live = yield* findCapability(client, olds);
-    if (output && live?.id === output.id) return live;
-    return yield* ownership(live, output);
+    if (!live) return undefined;
+    if (!output) return Unowned(live);
+    if (live.id !== output.id) return yield* fail('BundleIdCapability now has a different Apple ID');
+    return live;
   }),
   diff: Effect.fn(function* ({ news, output }) {
     if (!output || !isResolved(news)) return;
@@ -76,7 +85,7 @@ export const BundleIdCapabilityProvider = () => Provider.effect(BundleIdCapabili
           relationships: { bundleId: { data: { type: 'bundleIds', id: bundleId } } },
         } },
       });
-      return { ...yield* observed(created.data, 'bundleIdCapabilities'), bundleId };
+      return yield* toAttributes(created.data, bundleId);
     }
     const patch = yield* settingsPatch(news, output);
     if (!Object.keys(patch).length) return output;
@@ -84,7 +93,7 @@ export const BundleIdCapabilityProvider = () => Provider.effect(BundleIdCapabili
     const response = yield* client.call('bundleIdCapabilities_updateInstance', {
       path: { id }, body: { data: { type: 'bundleIdCapabilities', id, attributes: patch } },
     });
-    return { ...yield* observed(response.data, 'bundleIdCapabilities', id), bundleId };
+    return yield* toAttributes(response.data, bundleId, id);
   }),
   delete: ({ output }) => client.call('bundleIdCapabilities_deleteInstance', { path: { id: output.id } }).pipe(
     Effect.catchTag('AppleHttpError', missing),
