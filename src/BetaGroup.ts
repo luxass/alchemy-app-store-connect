@@ -2,66 +2,76 @@ import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
-import { AppleApi } from './Credentials.js';
+import { AppleApi } from './AppleApi.js';
+import type { AppleClient, Schemas } from './client.js';
+import { changes, fail, missing, observed, ownership, records, unique } from './observed.js';
 import type { Providers } from './Providers.js';
-import type { BetaGroupProps } from './generated.js';
-import type { AppleClient } from './client.js';
-import { changes, fail, ownership, project, run, segment, uniqueMatch, type AppleAttributes } from './lifecycle.js';
 
-export type BetaGroupLookup = Pick<BetaGroupProps, 'appId' | 'name'>;
+export type BetaGroupProps = Schemas['BetaGroupCreateRequest']['data']['attributes'] & { appId: string };
+type BetaGroupLookup = Pick<BetaGroupProps, 'appId' | 'name'>;
+type BetaGroupAttributes = Pick<Schemas['BetaGroup'], 'id' | 'type' | 'attributes'> & { appId: string };
 
-export type BetaGroup = Resource<
-  'AppStoreConnect.BetaGroup', BetaGroupProps, AppleAttributes<'BetaGroup'>, never, Providers, BetaGroupLookup
->;
+export type BetaGroup = Resource<'AppStoreConnect.BetaGroup', BetaGroupProps, BetaGroupAttributes, never, Providers, BetaGroupLookup>;
+export const BetaGroup = Resource<BetaGroup>('AppStoreConnect.BetaGroup', { defaultRemovalPolicy: 'retain' });
 
-/** Manage one TestFlight group, not its builds or membership. */
-export const BetaGroup = Resource<BetaGroup>('AppStoreConnect.BetaGroup', {
-  defaultRemovalPolicy: 'retain',
+const findGroup = Effect.fn(function* (client: AppleClient, { appId, name }: BetaGroupLookup) {
+  if (!appId || !name) return yield* fail('BetaGroup requires appId and name');
+  const groups = yield* records(client.pages('apps_betaGroups_getToManyRelated', { path: { id: appId } }));
+  const group = yield* unique('BetaGroup', groups.filter(group => group.attributes?.name === name));
+  if (group) return { ...yield* observed(group, 'betaGroups'), appId };
 });
 
-const findBetaGroup = Effect.fn(function* (client: AppleClient, props: BetaGroupLookup) {
+const groupPatch = Effect.fn(function* (props: BetaGroupProps, output: BetaGroupAttributes) {
+  const { appId, isInternalGroup, hasAccessToAllBuilds, ...mutable } = props;
+  if (appId !== output.appId) return yield* fail('Cannot change the parent app of BetaGroup');
   if (!props.name) return yield* fail('BetaGroup requires name');
-  const groups = yield* run(() => client.list(`/v1/apps/${segment(props.appId)}/betaGroups`));
-  const matches = groups.filter(group => group.attributes.name === props.name);
-  return yield* uniqueMatch('BetaGroup', 'name', matches, props);
+  if (isInternalGroup !== undefined && isInternalGroup !== output.attributes?.isInternalGroup) {
+    return yield* fail('Cannot change BetaGroup.isInternalGroup');
+  }
+  if (hasAccessToAllBuilds !== undefined && hasAccessToAllBuilds !== output.attributes?.hasAccessToAllBuilds) {
+    return yield* fail('Cannot change BetaGroup.hasAccessToAllBuilds');
+  }
+  return changes(mutable, output.attributes);
 });
 
-export const BetaGroupProvider = () => Provider.effect(
-  BetaGroup, Effect.map(AppleApi, client => ({
-    stables: ['id'],
-    lookup: Effect.fn(function* (props) {
-      return yield* findBetaGroup(client, props);
-    }),
-    read: Effect.fn(function* ({ olds, output }) {
-      if (output) {
-        const group = yield* run(() => client.get(`/v1/betaGroups/${segment(output.id)}`));
-        if (group) return yield* project('BetaGroup', group, olds, output.id);
-      }
-      return yield* ownership('BetaGroup', yield* findBetaGroup(client, olds), output);
-    }),
-    diff: Effect.fn(function* ({ news, output }) {
-      if (!output || !isResolved(news)) return;
-      const attributes = yield* changes('BetaGroup', news, output);
-      return Object.keys(attributes).length ? { action: 'update' as const } : { action: 'noop' as const };
-    }),
-    reconcile: Effect.fn(function* ({ news, output }) {
-      const attributes = yield* changes('BetaGroup', news, output);
-      if (output) {
-        if (!Object.keys(attributes).length) return output;
-        const group = yield* run(() => client.update(`/v1/betaGroups/${segment(output.id)}`, {
-          type: 'betaGroups', id: output.id, attributes,
-        }));
-        return yield* project('BetaGroup', group, news, output.id);
-      }
-      if (yield* findBetaGroup(client, news)) return yield* fail('BetaGroup already exists; review the plan and adopt it');
-      const group = yield* run(() => client.create('/v1/betaGroups', {
-        type: 'betaGroups', attributes, relationships: { app: { data: { type: 'apps', id: news.appId } } },
-      }));
-      return yield* project('BetaGroup', group, news);
-    }),
-    delete: Effect.fn(function* ({ output }) {
-      if (output.type !== 'betaGroups') return yield* fail('Expected betaGroups state');
-      yield* run(() => client.delete(`/v1/betaGroups/${segment(output.id)}`));
-    }),
-  } satisfies Provider.ProviderServiceInput<BetaGroup>)),
-);
+export const BetaGroupProvider = () => Provider.effect(BetaGroup, Effect.map(AppleApi, client => ({
+  stables: ['id', 'appId'],
+  lookup: props => findGroup(client, props),
+  read: Effect.fn(function* ({ olds, output }) {
+    if (output) {
+      const response = yield* client.call('betaGroups_getInstance', { path: { id: output.id } }).pipe(
+        Effect.catchTag('AppleHttpError', missing),
+      );
+      if (response) return { ...yield* observed(response.data, 'betaGroups', output.id), appId: output.appId };
+    }
+    return yield* ownership(yield* findGroup(client, olds), output);
+  }),
+  diff: Effect.fn(function* ({ news, output }) {
+    if (!output || !isResolved(news)) return;
+    const patch = yield* groupPatch(news, output);
+    return { action: Object.keys(patch).length ? 'update' : 'noop' } as const;
+  }),
+  reconcile: Effect.fn(function* ({ news, output }) {
+    const { appId, ...attributes } = news;
+    if (!output) {
+      if (yield* findGroup(client, news)) return yield* fail('BetaGroup already exists; review the plan and adopt it');
+      const created = yield* client.call('betaGroups_createInstance', {
+        body: { data: {
+          type: 'betaGroups', attributes,
+          relationships: { app: { data: { type: 'apps', id: appId } } },
+        } },
+      });
+      return { ...yield* observed(created.data, 'betaGroups'), appId };
+    }
+    const patch = yield* groupPatch(news, output);
+    if (!Object.keys(patch).length) return output;
+    const { id } = output;
+    const response = yield* client.call('betaGroups_updateInstance', {
+      path: { id }, body: { data: { type: 'betaGroups', id, attributes: patch } },
+    });
+    return { ...yield* observed(response.data, 'betaGroups', id), appId };
+  }),
+  delete: ({ output }) => client.call('betaGroups_deleteInstance', { path: { id: output.id } }).pipe(
+    Effect.catchTag('AppleHttpError', missing),
+  ),
+} satisfies Provider.ProviderServiceInput<BetaGroup>)));

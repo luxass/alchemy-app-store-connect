@@ -9,8 +9,7 @@
   ],
   "exports": {
     ".": "./dist/index.js",
-    "./client": "./dist/client.js",
-    "./bootstrap": "./dist/bootstrap.js"
+    "./client": "./dist/client.js"
   },
   "engines": {
     "node": ">=24"

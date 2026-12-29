@@ -2,56 +2,57 @@ import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
-import { AppleApi } from './Credentials.js';
+import { AppleApi } from './AppleApi.js';
+import type { AppleClient, Schemas } from './client.js';
+import { changes, fail, missing, observed, ownership, records, unique } from './observed.js';
 import type { Providers } from './Providers.js';
-import type { AppProps } from './generated.js';
-import type { AppleClient } from './client.js';
-import { changes, fail, ownership, project, run, segment, uniqueMatch, type AppleAttributes } from './lifecycle.js';
 
-export type App = Resource<
-  'AppStoreConnect.App', AppProps, AppleAttributes<'App'>, never, Providers, { bundleId: string }
->;
+type AppLookup = { bundleId: string };
+export type AppProps = Omit<NonNullable<Schemas['AppUpdateRequest']['data']['attributes']>, 'bundleId'> & AppLookup;
+type AppAttributes = Pick<Schemas['App'], 'id' | 'type' | 'attributes'>;
 
-/** Look up an existing app by bundle identifier, or adopt it to manage metadata. */
-export const App = Resource<App>('AppStoreConnect.App', {
-  defaultRemovalPolicy: 'retain',
+export type App = Resource<'AppStoreConnect.App', AppProps, AppAttributes, never, Providers, AppLookup>;
+export const App = Resource<App>('AppStoreConnect.App', { defaultRemovalPolicy: 'retain' });
+
+const findApp = Effect.fn(function* (client: AppleClient, { bundleId }: AppLookup) {
+  if (!bundleId) return yield* fail('App requires bundleId');
+  const apps = yield* records(client.pages('apps_getCollection', { query: { 'filter[bundleId]': [bundleId] } }));
+  const app = yield* unique('App', apps.filter(app => app.attributes?.bundleId === bundleId));
+  if (app) return yield* observed(app, 'apps');
 });
 
-const findApp = Effect.fn(function* (client: AppleClient, props: AppProps) {
-  if (!props.bundleId) return yield* fail('App requires bundleId');
-  const apps = yield* run(() => client.list(`/v1/apps?filter[bundleId]=${encodeURIComponent(props.bundleId)}`));
-  return yield* uniqueMatch('App', 'bundleId', apps.filter(app => app.attributes.bundleId === props.bundleId), props);
+const appPatch = Effect.fn(function* ({ bundleId, ...attributes }: AppProps, output: AppAttributes) {
+  if (output.attributes?.bundleId !== bundleId) return yield* fail('Cannot change App.bundleId');
+  return changes(attributes, output.attributes);
 });
 
-export const AppProvider = () => Provider.effect(
-  App, Effect.map(AppleApi, client => ({
-    stables: ['id'],
-    lookup: Effect.fn(function* (props) {
-      return yield* findApp(client, props);
-    }),
-    read: Effect.fn(function* ({ olds, output }) {
-      if (output) {
-        const app = yield* run(() => client.get(`/v1/apps/${segment(output.id)}`));
-        if (app) return yield* project('App', app, olds, output.id);
-      }
-      return yield* ownership('App', yield* findApp(client, olds), output);
-    }),
-    diff: Effect.fn(function* ({ news, output }) {
-      if (!output || !isResolved(news)) return;
-      const attributes = yield* changes('App', news, output);
-      return Object.keys(attributes).length ? { action: 'update' as const } : { action: 'noop' as const };
-    }),
-    reconcile: Effect.fn(function* ({ news, output }) {
-      const attributes = yield* changes('App', news, output);
-      if (!output) return yield* fail('Create the app in App Store Connect, then adopt it');
-      if (!Object.keys(attributes).length) return output;
-      const app = yield* run(() => client.update(`/v1/apps/${segment(output.id)}`, {
-        type: 'apps', id: output.id, attributes,
-      }));
-      return yield* project('App', app, news, output.id);
-    }),
-    delete: Effect.fn(function* () {
-      return yield* fail('Apple does not support deleting apps through this API');
-    }),
-  } satisfies Provider.ProviderServiceInput<App>)),
-);
+export const AppProvider = () => Provider.effect(App, Effect.map(AppleApi, client => ({
+  stables: ['id'],
+  nuke: { skip: true },
+  lookup: props => findApp(client, props),
+  read: Effect.fn(function* ({ olds, output }) {
+    if (output) {
+      const response = yield* client.call('apps_getInstance', { path: { id: output.id } }).pipe(
+        Effect.catchTag('AppleHttpError', missing),
+      );
+      if (response) return yield* observed(response.data, 'apps', output.id);
+    }
+    return yield* ownership(yield* findApp(client, olds), output);
+  }),
+  diff: Effect.fn(function* ({ news, output }) {
+    if (!output || !isResolved(news)) return;
+    const patch = yield* appPatch(news, output);
+    return { action: Object.keys(patch).length ? 'update' : 'noop' } as const;
+  }),
+  reconcile: Effect.fn(function* ({ news, output }) {
+    if (!output) return yield* fail('Create the app in App Store Connect and adopt it before managing metadata');
+    const attributes = yield* appPatch(news, output);
+    if (!Object.keys(attributes).length) return output;
+    const { id } = output;
+    const response = yield* client.call('apps_updateInstance', {
+      path: { id }, body: { data: { type: 'apps', id, attributes } },
+    });
+    return yield* observed(response.data, 'apps', id);
+  }),
+  delete: () => fail('The public API does not support deleting apps'),
+} satisfies Provider.ProviderServiceInput<App>)));
