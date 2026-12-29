@@ -9,7 +9,11 @@
   ],
   "exports": {
     ".": "./dist/index.js",
-    "./client": "./dist/client.js"
+    "./client": "./dist/client.js",
+    "./web": "./dist/web/index.js"
+  },
+  "bin": {
+    "apple-web": "./dist/web/cli.js"
   },
   "engines": {
     "node": ">=24"

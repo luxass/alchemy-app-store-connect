@@ -1,0 +1,59 @@
+import { Unowned } from 'alchemy/AdoptPolicy';
+import { isResolved } from 'alchemy/Diff';
+import * as Provider from 'alchemy/Provider';
+import { Resource } from 'alchemy/Resource';
+import { Effect, Layer } from 'effect';
+import type { AppProps, AppRecord } from './Iris.js';
+import { AppleWebApi, AppleWebError, webClient, type WebOptions } from './Session.js';
+
+export { AppleWebApi, AppleWebError, webClient, type WebOptions };
+export type { AppProps, AppRecord, WebAccount } from './Iris.js';
+
+export class Providers extends Provider.ProviderCollection<Providers>()('AppStoreConnect.Web') {}
+
+// Creation and adoption only. The public provider owns subsequent metadata changes.
+export type App = Resource<'AppStoreConnect.Web.App', AppProps, AppRecord, never, Providers, Pick<AppProps, 'bundleId'>>;
+export const App = Resource<App>('AppStoreConnect.Web.App', { defaultRemovalPolicy: 'retain' });
+
+const fail = (message: string) => Effect.fail(new AppleWebError({ message }));
+function validateApp(news: AppProps, output: AppRecord, olds?: AppProps) {
+  if (news.bundleId !== output.bundleId || news.sku !== output.sku) return fail('Cannot change app bundle ID or SKU.');
+  if (olds && (['name', 'primaryLocale', 'platform', 'versionString', 'companyName'] as const)
+    .some(key => news[key] !== olds[key])) {
+    return fail('Web.App accepts creation settings only. Use public resources for subsequent changes.');
+  }
+  return Effect.void;
+}
+
+const AppProvider = () => Provider.effect(App, Effect.map(AppleWebApi, client => ({
+  stables: ['id', 'bundleId', 'sku'],
+  nuke: { skip: true },
+  lookup: ({ bundleId }) => client.findApp(bundleId),
+  read: Effect.fn(function* ({ olds, output }) {
+    if (output) {
+      const app = yield* client.getApp(output.id);
+      if (app.bundleId !== output.bundleId || app.sku !== output.sku) return yield* fail('Apple app identity changed.');
+      return app;
+    }
+    const match = yield* client.findApp(olds.bundleId);
+    if (match) return Unowned(match);
+  }),
+  diff: Effect.fn(function* ({ news, olds, output }) {
+    if (!output || !isResolved(news)) return;
+    yield* validateApp(news, output, olds);
+    return { action: 'noop' } as const;
+  }),
+  reconcile: Effect.fn(function* ({ news, olds, output }) {
+    if (!output) return yield* client.createApp(news);
+    yield* validateApp(news, output, olds);
+    return output;
+  }),
+  delete: () => fail('Web.App must be retained. Removing an app is a separate manual operation.'),
+} satisfies Provider.ProviderServiceInput<App>)));
+
+export function providers(options: WebOptions) {
+  return Layer.effect(Providers, Provider.collection([App])).pipe(
+    Layer.provide(AppProvider()),
+    Layer.provideMerge(Layer.succeed(AppleWebApi, webClient(options))),
+  );
+}

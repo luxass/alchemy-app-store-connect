@@ -1,6 +1,6 @@
 # @luxass/alchemy-app-store-connect
 
-Use Node.js 24 or later. The provider and client use the public App Store Connect API. Neither needs an Apple Account session.
+Use Node.js 24 or later. The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
 
 ## Alchemy provider
 
@@ -79,6 +79,56 @@ For an individual API key, set `type` to `individual` and omit `issuerId`.
 `call` takes an Apple operation ID and its `path`, `query`, and `body` inputs. It returns the full response document. Use `pages` with the same arguments to stream paginated documents, including their related records. HTTP failures, including 404, produce an `AppleHttpError` with `status` and `errors`.
 
 For operations that offer both JSON and CSV, pass `'text/csv'` as the third argument to `call` to request CSV instead of JSON. The client returns CSV as a string and gzip downloads as `Uint8Array`.
+
+## Optional web support
+
+The `/web` entry point uses unofficial App Store Connect endpoints. Apple can change them without notice. The web provider does not use a JWT, and the public provider never falls back to a browser session.
+
+### Verify sign-in without changing an app
+
+Use a local macOS or Linux terminal with Chrome or Chromium installed. From a checkout, run:
+
+```sh
+pnpm run build
+node dist/web/cli.js login
+```
+
+If the package is installed in another project, use `pnpm exec apple-web login` there. If the browser is not found, set `APPLE_WEB_BROWSER` to its absolute executable path.
+
+1. Sign in on Apple's page in the new browser window. Complete two-factor authentication there. Do not enter your password or verification code in the terminal.
+2. Select the intended provider. Keep one App Store Connect tab open. Press Enter in the terminal.
+3. Check the email and numeric provider ID. This is not your Developer Program team ID. Type the displayed ID to confirm it.
+4. Enter the bundle ID of an existing app. Look for `Verified read access to the selected app.` No app is created during this check.
+5. To use the session, keep the terminal and browser open. Run the printed `export APPLE_WEB_SOCKET=…` command in a second terminal on the same machine.
+
+The CLI uses a temporary browser profile and a Unix socket in a private directory. It does not import cookies from your usual browser. Other processes running as your user can access this session. Use a trusted machine. Press Ctrl+C in the login terminal to stop the session and remove the temporary profile. If the session expires or the account changes, sign in again. Planning and deployment never prompt for credentials.
+
+### Use the web provider
+
+Register `Web.providers({ account, providerId })` with your stack. Use the email and numeric provider ID from the login window. For a read-only reference, use `Web.App.lookup({ bundleId })`. You can also read an app directly without an Alchemy stack:
+
+```ts
+import { Effect } from 'effect';
+import * as Web from '@luxass/alchemy-app-store-connect/web';
+
+const client = Web.webClient({ account: 'you@example.com', providerId: 12345 });
+const app = await Effect.runPromise(client.findApp('com.example.app'));
+```
+
+Login is read-only by default. To allow app creation, start a new session with `apple-web login --allow-app-creation`. Register the bundle ID first. This example creates the app and its initial version and localization in a stack:
+
+```ts
+const app = yield* Web.App('Example', {
+  bundleId: 'com.example.app', sku: 'example-ios', name: 'Example',
+  primaryLocale: 'en-US', platform: 'IOS', versionString: '1.0',
+});
+```
+
+An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
+
+### Team API keys
+
+`apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
 
 ## Update the API
 
