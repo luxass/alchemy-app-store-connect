@@ -40,7 +40,7 @@ function linkage(value: unknown, type: string) {
 }
 
 // A PATCH replaces the selected relationship. Never infer an empty list from missing data.
-function members(value: unknown, type: string, requestedLimit?: number) {
+function members(value: unknown, type: string, requireTotal: boolean, requestedLimit?: number) {
   const { data, links, meta } = record(value);
   if (!Array.isArray(data)) throw new WebFailure(`Missing ${type} linkage.`);
   const ids = new Set(data.map(item => linkage(item, type)));
@@ -50,9 +50,10 @@ function members(value: unknown, type: string, requestedLimit?: number) {
   // Apple sometimes reports zero for an unbounded page or a page shorter than the requested limit.
   const placeholder = paging.total === 0 && (requestedLimit === undefined
     ? paging.limit === 2147483647 : paging.limit === requestedLimit && ids.size < requestedLimit);
-  if (ids.size !== data.length || (next != null && next !== '') || paging.nextCursor ||
+  // A short page or a placeholder count can support a lookup, but not a replacement PATCH.
+  if ((requireTotal && paging.total !== ids.size) || ids.size !== data.length || (next != null && next !== '') || paging.nextCursor ||
     (paging.offset != null && paging.offset !== 0) ||
-    (pageSize != null && (typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize <= 0)) ||
+    (pageSize != null && (typeof pageSize !== 'number' || !Number.isSafeInteger(pageSize) || pageSize <= 0 || ids.size > pageSize)) ||
     (paging.total != null && paging.total !== ids.size && !placeholder) ||
     (paging.total == null && ((requestedLimit && ids.size >= requestedLimit) || (typeof pageSize === 'number' && ids.size >= pageSize)))) {
     throw new WebFailure(`Incomplete or duplicate ${type} linkage. Check Developer Portal before assigning.`);
@@ -60,7 +61,7 @@ function members(value: unknown, type: string, requestedLimit?: number) {
   return ids;
 }
 
-async function snapshot(portal: Portal, props: AssignmentProps) {
+async function snapshot(portal: Portal, props: AssignmentProps, requireTotal: boolean) {
   if (typeof props.kind !== 'string' || !Object.hasOwn(associations, props.kind)) {
     throw new WebFailure('Unsupported bundle ID association.');
   }
@@ -68,7 +69,7 @@ async function snapshot(portal: Portal, props: AssignmentProps) {
   if (!/^[A-Za-z0-9_-]+$/.test(resourceId(props.bundleId))) throw new WebFailure('Use an Apple bundle ID resource ID.');
   const path = `/bundleIds/${props.bundleId}`;
   const teamId = resourceId(portal.teamId);
-  resourceId(props.targetId);
+  if (!/^[A-Za-z0-9_-]+$/.test(resourceId(props.targetId))) throw new WebFailure('Use an Apple target resource ID.');
   const response = record(await portal.request(`${path}?${query}`, 'GET'));
   const bundle = record(response.data);
   const attributes = record(bundle.attributes);
@@ -76,7 +77,7 @@ async function snapshot(portal: Portal, props: AssignmentProps) {
     (attributes.teamId != null && attributes.teamId !== teamId) || !Array.isArray(response.included)) {
     throw new WebFailure('Cannot confirm bundle ID and team in Developer Portal.');
   }
-  const pending = members(record(bundle.relationships).bundleIdCapabilities, 'bundleIdCapabilities', limit);
+  const pending = members(record(bundle.relationships).bundleIdCapabilities, 'bundleIdCapabilities', requireTotal, limit);
   const otherCapabilities = new Map<string, unknown>();
   let target;
   for (const included of response.included) {
@@ -92,7 +93,7 @@ async function snapshot(portal: Portal, props: AssignmentProps) {
       continue;
     }
     if (target || typeof enabled !== 'boolean') throw new WebFailure(`Ambiguous ${capability} capability.`);
-    const ids = members(relationships[relationship], relationship);
+    const ids = members(relationships[relationship], relationship, requireTotal);
     const otherLinks = Object.entries(relationships).some(([name, value]) => {
       if (name === 'capability' || name === relationship) return false;
       const { data } = record(value);
@@ -108,20 +109,22 @@ export function assignments(portal: Portal) {
   const pendingWrites = new Set<string>();
   return {
     async has(props: AssignmentProps): Promise<boolean> {
-      const { target } = await snapshot(portal, props);
+      const { target } = await snapshot(portal, props, false);
       return !!target?.enabled && target.ids.has(props.targetId);
     },
     async add(props: AssignmentProps): Promise<void> {
-      const before = await snapshot(portal, props);
+      const before = await snapshot(portal, props, true);
       const { attributes, target, relationship, capability, path } = before;
       if (!target?.enabled) throw new WebFailure(`Enable ${capability} in Developer Portal before assigning.`);
-      if (target.ids.has(props.targetId)) return;
-      if (target.editable === false || attributes['~permissions.edit'] === false || attributes.wildcard === true ||
+      if (target.ids.has(props.targetId)) throw new WebFailure('Assignment already exists. Review it before adoption.');
+      const { name, identifier, platform, seedId, wildcard } = attributes;
+      if (![name, identifier, platform, seedId].every(value => typeof value === 'string' && value.trim()) ||
+        target.editable === false || attributes['~permissions.edit'] === false || wildcard !== false ||
         target.otherLinks || !Array.isArray(target.settings)) {
         throw new WebFailure('Cannot safely preserve this capability. Assign the resource in Developer Portal.');
       }
       // There is no atomic append endpoint. Reject a changed snapshot and send only the selected capability.
-      if (!isDeepStrictEqual(before, await snapshot(portal, props))) {
+      if (!isDeepStrictEqual(before, await snapshot(portal, props, true))) {
         throw new WebFailure('Bundle ID changed before assignment. Review its capabilities.');
       }
       if (pendingWrites.has(path)) {
@@ -136,13 +139,12 @@ export function assignments(portal: Portal) {
           [relationship]: { data: Array.from(target.ids, id => ({ type: relationship, id })) },
         },
       };
-      const { name, identifier, platform, seedId, wildcard } = attributes;
       try {
         await portal.request(path, 'PATCH', { data: {
           type: 'bundleIds', id: props.bundleId, attributes: { name, identifier, platform, seedId, wildcard, teamId: before.teamId },
           relationships: { bundleIdCapabilities: { data: [changed] } },
         } });
-        if (isDeepStrictEqual(before, await snapshot(portal, props))) {
+        if (isDeepStrictEqual(before, await snapshot(portal, props, true))) {
           pendingWrites.delete(path);
           return;
         }
