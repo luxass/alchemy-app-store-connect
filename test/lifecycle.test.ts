@@ -93,15 +93,16 @@ test('App supports read-only lookup and explicit adoption but never creates or d
     return Response.json({ data: [app] });
   });
   const input = { ...context, news, olds: news };
-  assert.deepEqual(await run(provider.lookup!(news)), app);
+  const output = { ...app.attributes, id: app.id };
+  assert.deepEqual(await run(provider.lookup!(news)), output);
   assert(Unowned.is(await run(provider.read!(input))));
   await assert.rejects(run(provider.reconcile(input)), /Create the app/);
-  await assert.rejects(run(provider.delete({ ...input, output: app })), /does not support deleting/);
-  await assert.rejects(run(provider.diff!({ ...input, news: { bundleId: 'another' }, output: app })), /Cannot change/);
+  await assert.rejects(run(provider.delete({ ...input, output })), /does not support deleting/);
+  await assert.rejects(run(provider.diff!({ ...input, news: { bundleId: 'another' }, output })), /Cannot change/);
 });
 
 test('patch only the declared drift, preserving omitted fields and false values', async () => {
-  const output = { ...group, appId: '123' };
+  const output = { ...group.attributes, id: group.id, appId: '123' };
   const news = { appId: '123', name: 'Beta', feedbackEnabled: false };
   const provider = await fixture('BetaGroup', async (url, init) => {
     assert.equal(init?.method, 'PATCH');
@@ -122,7 +123,7 @@ test('ambiguous matches, a lost pinned ID and a concurrent create do not trigger
     assert.equal(init?.method, 'GET');
     return String(url).endsWith('/gone') ? new Response(null, { status: 404 }) : Response.json({ data: [group] });
   });
-  await assert.rejects(run(provider.read!({ ...context, olds, output: { ...group, id: 'gone', appId: '123' } })), /different Apple ID/);
+  await assert.rejects(run(provider.read!({ ...context, olds, output: { ...group.attributes, id: 'gone', appId: '123' } })), /different Apple ID/);
   await assert.rejects(run(provider.reconcile({ ...context, news: olds })), /already exists/);
   const ambiguous = await fixture('BetaGroup', async () => Response.json({ data: [group, { ...group, id: '3' }] }));
   await assert.rejects(run(ambiguous.read!({ ...context, olds })), /Ambiguous/);

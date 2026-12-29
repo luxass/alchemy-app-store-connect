@@ -1,31 +1,38 @@
+import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from './AppleApi.js';
 import type { AppleClient, Schemas } from './client.js';
-import { fail, missing, observed, ownership, records, unique } from './observed.js';
+import { records, unique } from './Pagination.js';
+import { fail, missing, validateIdentity } from './ResourceState.js';
 import type { Providers } from './Providers.js';
 
 export type BundleIdProps = Schemas['BundleIdCreateRequest']['data']['attributes'];
 type BundleIdLookup = Pick<BundleIdProps, 'identifier'>;
-type BundleIdAttributes = Pick<Schemas['BundleId'], 'id' | 'type' | 'attributes'>;
+type BundleIdAttributes = NonNullable<Schemas['BundleId']['attributes']> & { id: string };
 
 export type BundleId = Resource<'AppStoreConnect.BundleId', BundleIdProps, BundleIdAttributes, never, Providers, BundleIdLookup>;
 export const BundleId = Resource<BundleId>('AppStoreConnect.BundleId', { defaultRemovalPolicy: 'retain' });
+
+const toAttributes = Effect.fn(function* (record: Schemas['BundleId'], expectedId?: string) {
+  yield* validateIdentity(record, 'bundleIds', expectedId);
+  return { ...record.attributes, id: record.id };
+});
 
 const findBundle = Effect.fn(function* (client: AppleClient, { identifier }: BundleIdLookup) {
   if (!identifier) return yield* fail('BundleId requires identifier');
   const bundles = yield* records(client.pages('bundleIds_getCollection', { query: { 'filter[identifier]': [identifier] } }));
   const bundle = yield* unique('BundleId', bundles.filter(bundle => bundle.attributes?.identifier === identifier));
-  if (bundle) return yield* observed(bundle, 'bundleIds');
+  if (bundle) return yield* toAttributes(bundle);
 });
 
 const checkBundle = Effect.fn(function* (props: BundleIdProps, output?: BundleIdAttributes) {
   if (!props.identifier || !props.name || !props.platform) return yield* fail('BundleId requires identifier, name and platform');
   if (!output) return;
   for (const key of ['identifier', 'platform', 'seedId'] as const) {
-    if (props[key] !== undefined && props[key] !== output.attributes?.[key]) {
+    if (props[key] !== undefined && props[key] !== output[key]) {
       return yield* fail('Cannot change BundleId.' + key);
     }
   }
@@ -39,14 +46,17 @@ export const BundleIdProvider = () => Provider.effect(BundleId, Effect.map(Apple
       const response = yield* client.call('bundleIds_getInstance', { path: { id: output.id } }).pipe(
         Effect.catchTag('AppleHttpError', missing),
       );
-      if (response) return yield* observed(response.data, 'bundleIds', output.id);
+      if (response) return yield* toAttributes(response.data, output.id);
     }
-    return yield* ownership(yield* findBundle(client, olds), output);
+    const match = yield* findBundle(client, olds);
+    if (!match) return undefined;
+    if (output) return yield* fail('BundleId now has a different Apple ID');
+    return Unowned(match);
   }),
   diff: Effect.fn(function* ({ news, output }) {
     if (!isResolved(news)) return;
     yield* checkBundle(news, output);
-    if (output) return { action: news.name === output.attributes?.name ? 'noop' : 'update' } as const;
+    if (output) return { action: news.name === output.name ? 'noop' : 'update' } as const;
   }),
   reconcile: Effect.fn(function* ({ news, output }) {
     yield* checkBundle(news, output);
@@ -55,14 +65,14 @@ export const BundleIdProvider = () => Provider.effect(BundleId, Effect.map(Apple
       const created = yield* client.call('bundleIds_createInstance', {
         body: { data: { type: 'bundleIds', attributes: news } },
       });
-      return yield* observed(created.data, 'bundleIds');
+      return yield* toAttributes(created.data);
     }
-    if (output.attributes?.name === news.name) return output;
+    if (output.name === news.name) return output;
     const { id } = output;
     const response = yield* client.call('bundleIds_updateInstance', {
       path: { id }, body: { data: { type: 'bundleIds', id, attributes: { name: news.name } } },
     });
-    return yield* observed(response.data, 'bundleIds', id);
+    return yield* toAttributes(response.data, id);
   }),
   delete: ({ output }) => client.call('bundleIds_deleteInstance', { path: { id: output.id } }).pipe(
     Effect.catchTag('AppleHttpError', missing),

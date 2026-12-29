@@ -155,12 +155,12 @@ function instanceSource({ name, type, family, get, list, keys, parent, parentTyp
   const filter = keys?.find(k => list.parameters.some(p => p.name === 'filter[' + k + ']' && p.schema.items?.type === 'string' && !p.schema.items.enum));
   const query = [parentKey && `path: { id: props.${parentKey} }`, filter && `query: { 'filter[${filter}]': [props.${filter}] }`].filter(Boolean).join(', ');
   const state = (record, from, expected = '') => {
-    const result = `yield* observed(${record}, '${type}'${expected ? ', ' + expected : ''})`;
+    const result = `yield* toAttributes(${record}${expected ? ', ' + expected : ''})`;
     return parentKey ? `{ ...${result}, ${parentKey}: ${from}.${parentKey} }` : result;
   };
   const byId = get ? `const byId = Effect.fn(function* (client: AppleClient, id: string) {
   const response = yield* client.call('${get.id}', { path: { id } }).pipe(Effect.catchTag('AppleHttpError', missing));
-  if (response) return yield* observed(response.data, '${type}', id);
+  if (response) return yield* toAttributes(response.data, id);
 });\n\n` : '';
   const lookup = scope ? `const find = Effect.fn(function* (client: AppleClient, props: Lookup) {
   const response = yield* client.call('${list.id}', { path: { id: props.${scope} } }).pipe(Effect.catchTag('AppleHttpError', missing));
@@ -168,21 +168,28 @@ function instanceSource({ name, type, family, get, list, keys, parent, parentTyp
 });` : !get && !keys ? `const find = Effect.fn(function* (client: AppleClient, { id }: Lookup) {
   const items = yield* records(client.pages('${list.id}', {}));
   const match = yield* unique('${name}', items.filter(item => item.id === id));
-  if (match) return yield* observed(match, '${type}', id);
+  if (match) return yield* toAttributes(match, id);
 });` : keys ? `const find = Effect.fn(function* (client: AppleClient, props: Lookup) {
   if (!(${selectors})) return yield* fail('${name} requires ${identity.join(', ')}');
   const items = yield* records(client.pages('${list.id}', ${query ? `{ ${query} }` : '{}'}));
   const match = yield* unique('${name}', items.filter(item => ${keys.map(k => `item.attributes?.${k} === props.${k}`).join(' && ')}));
   if (match) return ${state('match', 'props')};
 });` : `const find = (client: AppleClient, props: Lookup) => byId(client, props.id);`;
-  const read = get ? `if (output) {
+  const read = get && !keys ? `if (output) return yield* byId(client, output.id);
+    const match = yield* find(client, olds);
+    return match && Unowned(match);` : get ? `if (output) {
       const live = yield* byId(client, output.id);
       if (live) return ${parentKey ? `{ ...live, ${parentKey}: output.${parentKey} }` : 'live'};
     }
-    ${keys ? 'return yield* ownership(yield* find(client, olds), output);' : 'if (!output) return yield* ownership(yield* find(client, olds));'}` : `const live = yield* find(client, olds);
-    if (output && live?.id === output.id) return live;
-    return yield* ownership(live, output);`;
-  const immutableChecks = keys ? immutable.map(k => `  if (props.${k} !== undefined && props.${k} !== output.${k === parentKey ? '' : 'attributes?.'}${k}) return yield* fail('Cannot change ${name}.${k}');`).join('\n') : `  if (props.${identity[0]} !== output.${identity[0]}) return yield* fail('Cannot change ${name}.${identity[0]}');`;
+    const match = yield* find(client, olds);
+    if (!match) return undefined;
+    if (output) return yield* fail('${name} now has a different Apple ID');
+    return Unowned(match);` : `const live = yield* find(client, olds);
+    if (!live) return undefined;
+    if (!output) return Unowned(live);
+    if (live.id !== output.id) return yield* fail('${name} now has a different Apple ID');
+    return live;`;
+  const immutableChecks = keys ? immutable.map(k => `  if (props.${k} !== undefined && props.${k} !== output.${k}) return yield* fail('Cannot change ${name}.${k}');`).join('\n') : `  if (props.${identity[0]} !== output.${identity[0]}) return yield* fail('Cannot change ${name}.${identity[0]}');`;
   const create = keys ? `if (!output) {
       if (yield* find(client, news)) return yield* fail('${name} already exists; review the plan and adopt it');
       const created = yield* client.call('${family}_createInstance', {
@@ -208,26 +215,32 @@ function instanceSource({ name, type, family, get, list, keys, parent, parentTyp
   const props = `Pick<NonNullable<${request}['attributes']>, ${quoted(fields).replaceAll(', ', ' | ')}>`
     + (keys || scope ? parentField : ' & { id: string }')
     + (name === 'GameCenterGroup' ? ' & { referenceName: string }' : '');
-  return `import { isResolved } from 'alchemy/Diff';
+  return `import { Unowned } from 'alchemy/AdoptPolicy';
+import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from '../../AppleApi.js';
 import type { AppleClient, RequestFor, Schemas } from '../../client.js';
-import { changes, fail, missing, observed, ownership, ${keys || (!get && !scope) ? 'records, select, unique' : 'select'} } from '../../observed.js';
+${keys || (!get && !scope) ? "import { records, unique } from '../../Pagination.js';\n" : ''}import { changes, fail, ${get || scope || remove ? 'missing, ' : ''}select, validateIdentity } from '../../ResourceState.js';
 import type { Providers } from '../../Providers.js';
 
 export type ${name}Props = ${props};
 type Lookup = Pick<${name}Props, ${quoted(identity).replaceAll(', ', ' | ')}>;
-type Attributes = Pick<Schemas['${name}'], 'id' | 'type' | 'attributes'>${parentField};
+type Attributes = NonNullable<Schemas['${name}']['attributes']> & { id: string }${parentField};
 export type ${name} = Resource<'AppStoreConnect.${name}', ${name}Props, Attributes, never, Providers, Lookup>;
 export const ${name} = Resource<${name}>('AppStoreConnect.${name}', { defaultRemovalPolicy: 'retain' });
+
+const toAttributes = Effect.fn(function* (record: Schemas['${name}'], expectedId?: string) {
+  yield* validateIdentity(record, '${type}', expectedId);
+  return { ...record.attributes, id: record.id };
+});
 
 ${byId}${lookup}
 
 const patch = Effect.fn(function* (props: ${name}Props, output: Attributes) {
 ${immutableChecks}
-  return changes(select(props, [${quoted(writable)}]), output.attributes);
+  return changes(select(props, [${quoted(writable)}]), output);
 });
 
 export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleApi, client => ({
