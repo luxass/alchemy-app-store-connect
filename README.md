@@ -107,7 +107,20 @@ Actions run on the first apply, when their inputs change or when forced. They do
 
 ### Call Apple directly
 
-The `@luxass/alchemy-app-store-connect/client` entry point exports `AppleClient`, `Operations`, `Schemas`, `RequestFor` and `ResponseFor`. Use `client.call('apps_getInstance', { path: { id: '123' } })` to retrieve one response including its JSON:API metadata. Calls and query lookups return one page, not an aggregated list. The optional third argument selects a response media type. CSV and gzip responses return `Uint8Array`.
+Use the client directly when you don’t need an Alchemy stack. By default it reads the same environment variables as `Apple.providers()`.
+
+```ts
+import { AppleClient } from '@luxass/alchemy-app-store-connect/client';
+
+const client = new AppleClient();
+for await (const page of client.pages('bundleIds_getCollection', {
+  query: { include: ['bundleIdCapabilities'] },
+})) {
+  console.log(page.data.map(bundle => bundle.attributes?.identifier));
+}
+```
+
+`pages` follows Apple’s pagination links and preserves each page’s included records. For one response, use `client.call('apps_getInstance', { path: { id: '123' } })`. Its optional third argument selects a response media type. CSV and gzip responses return `Uint8Array`.
 
 See the [type-checked catalog example](examples/catalog.ts) for a complete stack.
 
@@ -149,7 +162,7 @@ Each resource module declares its Alchemy resource, inputs and provider layer. F
 
 Each provider implements its own `read`, `diff`, `reconcile` and `delete` methods. Look for the Apple operation IDs in the resource module. For example, [Webhook](src/Resources/Webhook.ts) can read, create, update and delete. [AgeRatingDeclaration](src/Resources/AgeRatingDeclaration.ts) can only update an existing record.
 
-Edit the nine convenience providers directly. For the generated modules in `src/Resources` and `src/Relationships`, change the [instance template](scripts/instance-module.mjs) or [relationship template](scripts/relationship-module.mjs), then regenerate. [Instance.ts](src/Instance.ts) and [Relationship.ts](src/Relationship.ts) contain shared validation, state projections and comparisons. [scripts/providers.mjs](scripts/providers.mjs) generates the registration list and read-only query providers.
+Edit the nine convenience providers directly. For the generated modules in `src/Resources` and `src/Relationships`, change the [instance template](scripts/instance-module.mjs) or [relationship template](scripts/relationship-module.mjs), then regenerate. [Instance.ts](src/Instance.ts) and [Relationship.ts](src/Relationship.ts) contain shared validation, state projections and comparisons. [scripts/providers.mjs](scripts/providers.mjs) generates the registration list. Raw GET lookups share a [read-only provider](src/operation-bindings.ts).
 
 ## Local key storage (optional)
 
@@ -168,7 +181,7 @@ For a real key, download the file in Apple's portal. Supply `vault`, `title` and
 
 ## Observed response fields
 
-Apple returns Services IDs in bundle ID lookups with platform `SERVICES`. It can also return `null` for capability settings. [Response overrides](scripts/observed-responses.mjs) apply only while generating response types. They do not change the pinned snapshot, the platform filter or accepted creation inputs. Review these overrides on each schema upgrade.
+Apple returns Services IDs in bundle ID lookups with platform `SERVICES`. It can also return `null` for capability settings. The [type generator](scripts/types.mjs) accounts for both differences in the response types. The snapshot, platform filter and creation inputs stay unchanged.
 
 ## Update the API contracts
 

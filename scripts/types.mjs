@@ -1,4 +1,4 @@
-import { observedResponses } from './observed-responses.mjs';
+import assert from 'node:assert/strict';
 
 const quote = JSON.stringify;
 
@@ -98,7 +98,18 @@ export function generateTypes(spec) {
     '',
     'export interface Schemas {',
   ];
-  for (const [name, schema] of Object.entries(observedResponses(spec))) {
+  // Apple 4.6.1 returns Services IDs and null settings on GET /bundleIds.
+  // Correct only the response fields, not the shared enum used by POST and filters.
+  const schemas = structuredClone(spec.components.schemas);
+  const bundle = schemas.BundleId.properties.attributes.properties;
+  const settings = schemas.BundleIdCapability.properties.attributes.properties.settings;
+  assert.equal(bundle.platform.$ref, '#/components/schemas/BundleIdPlatform');
+  assert(!schemas.BundleIdPlatform.enum.includes('SERVICES') && !settings.nullable,
+    'Review bundle response fields after the schema upgrade');
+  bundle.platform = { oneOf: [bundle.platform, { enum: ['SERVICES'] }] };
+  settings.nullable = true;
+
+  for (const [name, schema] of Object.entries(schemas)) {
     lines.push(`  ${quote(name)}: ${schemaType(schema)};`);
   }
   lines.push('}', '', 'export interface Operations {');

@@ -1,6 +1,5 @@
 import { Action, type ActionClass } from 'alchemy/Action';
-import type { Provider } from 'alchemy/Provider';
-import type { Layer } from 'effect/Layer';
+import * as Provider from 'alchemy/Provider';
 import { Resource, type ResourceClass } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from './Credentials.js';
@@ -16,7 +15,6 @@ type Query<K extends QueryId> = Resource<
 >;
 
 export type QueryBinding<K extends QueryId> = ResourceClass<Query<K>>;
-export type QueryLayer<K extends QueryId> = Layer<Provider<Query<K>>, never, AppleApi>;
 export type ActionBinding<K extends MutationId> = ActionClass<
   never, `AppStoreConnect.Action.${K}`, RequestFor<K>, ResponseFor<K>, AppleApi
 >;
@@ -24,6 +22,15 @@ export type ActionBinding<K extends MutationId> = ActionClass<
 /** GET bindings expose .lookup() but never write resource state. */
 export function query<K extends QueryId>(id: K): QueryBinding<K> {
   return Resource<Query<K>>(`AppStoreConnect.Query.${id}`);
+}
+
+// Raw GETs have no lifecycle or ownership decisions. Only the operation ID varies.
+export function queryProvider<K extends QueryId>(id: K, resource: QueryBinding<NoInfer<K>>) {
+  return Provider.effect(resource, Effect.map(AppleApi, client => ({
+    lookup: (input: RequestFor<K>) => run(async () => ({ result: await client.call(id, input) })),
+    reconcile: () => Effect.die(new Error('Use .lookup() for read-only Apple operations')),
+    delete: () => Effect.void,
+  })));
 }
 
 /** Resolve credentials in the running stack, never in a cached action initializer. */

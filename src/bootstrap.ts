@@ -57,6 +57,28 @@ function readKey(path: string) {
   }
 }
 
+function createDocument(vault: string, title: string, filename: string, key: Buffer, existing: Set<string>) {
+  try {
+    const item = metadata([
+      'document', 'create', '-', '--file-name', filename, '--title', title, '--vault', vault,
+    ], key);
+    const id = itemId(item);
+    if (existing.has(id)) throw new Error('Not a new item.');
+    return id;
+  } catch {
+    // Never retry a write or clean up by title after a lost response.
+    throw new Error(`Creation uncertain. Check 1Password for “${title}” before retrying. No cleanup attempted.`);
+  }
+}
+
+function archiveTestDocument(vault: string, id: string) {
+  try {
+    op(['item', 'delete', id, '--vault', vault, '--archive']);
+  } catch {
+    throw new Error(`Test cleanup failed. Check and archive document ${id} manually.`);
+  }
+}
+
 function verify(id: string, vault: string, key: Buffer) {
   const stored = op(['document', 'get', id, '--vault', vault]);
   try {
@@ -81,6 +103,7 @@ export async function bootstrapAppleKey(options: AppleKeyBootstrap) {
   try {
     const items = metadata(['item', 'list', '--vault', vault]);
     if (!Array.isArray(items)) throw new Error('Invalid 1Password item list.');
+    const existing = new Set(items.map(itemId));
     const matches = items.filter(item => item.title === title);
     if (mode === 'verify') {
       if (matches.length !== 1) throw new Error('Expected exactly one document with this title.');
@@ -91,26 +114,13 @@ export async function bootstrapAppleKey(options: AppleKeyBootstrap) {
     if (matches.length) throw new Error('Title already exists. Use verify or choose another title.');
     if (mode === 'plan') return { status: 'ready' } as const;
 
-    let id: string;
-    try {
-      id = itemId(metadata(['document', 'create', '-', '--file-name', file ? basename(file) : 'sample.p8',
-        '--title', title, '--vault', vault], key));
-      if (items.some(item => item.id === id)) throw new Error('Not a new item.');
-    } catch {
-      throw new Error(`Creation uncertain. Check 1Password for “${title}” before retrying. No cleanup attempted.`);
-    }
+    const id = createDocument(vault, title, file ? basename(file) : 'sample.p8', key, existing);
     try {
       verify(id, vault, key);
     } catch {
       throw new Error(`Could not verify document ${id}. Keep the source file and check 1Password.`);
     } finally {
-      if (mode === 'test') {
-        try {
-          op(['item', 'delete', id, '--vault', vault, '--archive']);
-        } catch {
-          throw new Error(`Test cleanup failed. Check and archive document ${id} manually.`);
-        }
-      }
+      if (mode === 'test') archiveTestDocument(vault, id);
     }
     return { status: mode === 'test' ? 'archived' : 'verified', itemId: id } as const;
   } finally {

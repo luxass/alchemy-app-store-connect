@@ -44,48 +44,23 @@ export function generateProviders(spec, catalog, relationships, routes, managed)
   write('Resources/exports.ts', exports.join('\n') + '\n');
 
   const queries = ["import { query, type QueryBinding } from './operation-bindings.js';", ''];
-  const queryLayers = [`import * as Provider from 'alchemy/Provider';
-import { Effect } from 'effect';
-import { AppleApi } from './Credentials.js';
-import type { RequestFor } from './client.js';
-import { run } from './lifecycle.js';
-import type { QueryLayer } from './operation-bindings.js';
-import * as Queries from './Queries.js';
-
-// A lookup never owns state and must never mutate a remote object.
-const lookupOnly = {
-  reconcile: () => Effect.die(new Error('Use .lookup() for read-only Apple operations')),
-  delete: () => Effect.void,
-};
-`];
   const actions = ["import { action, type ActionBinding } from './operation-bindings.js';", ''];
   for (const [id, [method]] of Object.entries(routes)) {
     if (method === 'GET') {
       queries.push(`export const ${id}: QueryBinding<'${id}'> = query('${id}');`);
       resources.push(`Queries.${id}`);
-      queryLayers.push(`export const ${id}Provider = (): QueryLayer<'${id}'> => Provider.effect(
-  Queries.${id},
-  Effect.map(AppleApi, client => ({
-    ...lookupOnly,
-    lookup: Effect.fn(function* (input: RequestFor<'${id}'>) {
-      return { result: yield* run(() => client.call('${id}', input)) };
-    }),
-  })),
-);
-`);
-      layers.push(`QueryProviders.${id}Provider()`);
+      layers.push(`queryProvider('${id}', Queries.${id})`);
     } else {
       actions.push(`export const ${id}: ActionBinding<'${id}'> = action('${id}');`);
     }
   }
   write('Queries.ts', queries.join('\n') + '\n');
-  write('QueryProviders.ts', queryLayers.join('\n'));
   write('Actions.ts', actions.join('\n') + '\n');
   write('Providers.ts', `import * as Provider from 'alchemy/Provider';
 import { Layer } from 'effect';
 import { credentialsLayer } from './Credentials.js';
 import type { AppleCredentials } from './client.js';
-import * as QueryProviders from './QueryProviders.js';
+import { queryProvider } from './operation-bindings.js';
 import * as Queries from './Queries.js';
 ${imports.join('\n')}
 
