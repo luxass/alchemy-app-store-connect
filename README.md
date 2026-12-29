@@ -126,7 +126,50 @@ const app = yield* Web.App('Example', {
 
 An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
 
-### Team API keys
+### Apple Developer portal
+
+After updating the package, restart any running login process so the CLI and client use the same socket protocol. For read-only access, run:
+
+```sh
+node dist/web/cli.js login --developer
+```
+
+Sign in to App Store Connect as above. When prompted, open `https://developer.apple.com/account/` in a **second tab of the same window**. Sign in there and leave both tabs open. Select the Developer Program team by its 10-character ID. This is separate from the numeric App Store Connect provider ID. Check both selections before you enable writes.
+
+Pass `teamId` alongside `account` and `providerId` to `Web.providers()` or `Web.webClient()`. For example, to check access without printing resource names or key IDs:
+
+```ts
+const client = Web.webClient({ account, providerId, teamId });
+for (const kind of ['appGroup', 'serviceId', 'iCloudContainer'] as const) {
+  const records = await Effect.runPromise(client.listIdentifiers(kind));
+  console.log(kind, records.length);
+}
+```
+
+Use `Web.AppGroup`, `Web.ServiceId` and `Web.ICloudContainer` for registration. Each accepts `{ identifier, name }` and supports `.lookup({ identifier })`. The provider checks for existing records, requires adoption and retains records on removal. It does not rename them. The iCloud list includes hidden containers because they reserve their identifiers. Use the public `Apple.MerchantId` resource for merchant registration.
+
+To allow registration, add `--allow-identifier-creation` to `login --developer`. Registering an iCloud container can be permanent. To allow bundle ID links, add `--allow-assignments` separately. Neither flag allows app creation or key changes.
+
+```ts
+const group = yield* Web.AppGroup('Shared', {
+  identifier: 'group.com.example.shared', name: 'Shared',
+});
+yield* Web.BundleIdAssignment('SharedAccess', {
+  bundleId: bundle.id, kind: 'appGroup', targetId: group.id,
+});
+```
+
+`bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
+
+### Key metadata and interactive commands
+
+`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys('apiKey')`, `client.listKeys('apnsKey')` or `client.listKeys('signInKey')`. Only the last two require a Developer Program team. The CLI never serves key mutations over the socket.
+
+- `apple-web create-apns-key` creates a team-wide key for sandbox and production.
+- `apple-web create-sign-in-key` requires the primary app’s opaque bundle resource ID.
+- `apple-web revoke-apns-key` and `apple-web revoke-sign-in-key` refuse keys shared with another service.
+
+These commands require a separate login and confirmation. Download new keys directly from the Developer portal. If a write cannot be confirmed, inspect the portal before retrying.
 
 `apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
 
