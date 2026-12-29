@@ -16,7 +16,7 @@ export { AppleWebApi, AppleWebError, webClient, type WebOptions };
 export type { AppProps, AppRecord, WebAccount } from './Iris.js';
 export type { IdentifierKind, IdentifierProps, IdentifierRecord } from './Identifiers.js';
 export type { KeyKind, KeyRecord } from './Keys.js';
-export type { AssignmentProps } from './Assignments.js';
+export type { AssignmentLookup, AssignmentProps } from './Assignments.js';
 export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId };
 
 function lookupKey(kind: KeyKind) {

@@ -150,6 +150,16 @@ for (const kind of ['appGroup', 'serviceId', 'iCloudContainer'] as const) {
 
 Use `Web.AppGroup`, `Web.ServiceId` and `Web.ICloudContainer` for registration. Each accepts `{ identifier, name }` and supports `.lookup({ identifier })`. The provider checks for existing records, requires adoption and retains records on removal. It does not rename them. The iCloud list includes hidden containers because they reserve their identifiers. Use the public `Apple.MerchantId` resource for merchant registration.
 
+To inspect all links for one capability without changing it, use the bundle’s opaque Apple resource ID:
+
+```ts
+const links = await Effect.runPromise(client.listAssignments({
+  bundleId: bundleResourceId, kind: 'appGroup',
+}));
+```
+
+Each link contains `bundleId`, `kind` and `targetId`. If Apple omits the paging totals, the client reports an incomplete list instead of returning a partial result.
+
 To allow registration, add `--allow-identifier-creation` to `login --developer`. Registering an iCloud container can be permanent. To allow bundle ID links, add `--allow-assignments` separately. Neither flag allows app creation or key changes.
 
 ```ts

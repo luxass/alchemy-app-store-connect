@@ -9,6 +9,8 @@ export type AssignmentProps = {
   targetId: string;
 };
 
+export type AssignmentLookup = Pick<AssignmentProps, 'bundleId' | 'kind'>;
+
 const associations = {
   appGroup: { capability: 'APP_GROUPS', relationship: 'appGroups' },
   merchantId: { capability: 'APPLE_PAY', relationship: 'merchantIds' },
@@ -61,7 +63,7 @@ function members(value: unknown, type: string, requireTotal: boolean, requestedL
   return ids;
 }
 
-async function snapshot(portal: Portal, props: AssignmentProps, requireTotal: boolean) {
+async function snapshot(portal: Portal, props: AssignmentLookup, requireTotal: boolean) {
   if (typeof props.kind !== 'string' || !Object.hasOwn(associations, props.kind)) {
     throw new WebFailure('Unsupported bundle ID association.');
   }
@@ -69,7 +71,6 @@ async function snapshot(portal: Portal, props: AssignmentProps, requireTotal: bo
   if (!/^[A-Za-z0-9_-]+$/.test(resourceId(props.bundleId))) throw new WebFailure('Use an Apple bundle ID resource ID.');
   const path = `/bundleIds/${props.bundleId}`;
   const teamId = resourceId(portal.teamId);
-  if (!/^[A-Za-z0-9_-]+$/.test(resourceId(props.targetId))) throw new WebFailure('Use an Apple target resource ID.');
   const response = record(await portal.request(`${path}?${query}`, 'GET'));
   const bundle = record(response.data);
   const attributes = record(bundle.attributes);
@@ -105,14 +106,26 @@ async function snapshot(portal: Portal, props: AssignmentProps, requireTotal: bo
   return { path, teamId, attributes, otherCapabilities, capability, relationship, target };
 }
 
+function checkTarget(id: string) {
+  if (!/^[A-Za-z0-9_-]+$/.test(resourceId(id))) throw new WebFailure('Use an Apple target resource ID.');
+}
+
 export function assignments(portal: Portal) {
   const pendingWrites = new Set<string>();
+  async function list({ bundleId, kind }: AssignmentLookup): Promise<AssignmentProps[]> {
+    const { target } = await snapshot(portal, { bundleId, kind }, true);
+    if (!target?.enabled) return [];
+    return Array.from(target.ids, targetId => ({ bundleId, kind, targetId }));
+  }
   return {
+    list,
     async has(props: AssignmentProps): Promise<boolean> {
+      checkTarget(props.targetId);
       const { target } = await snapshot(portal, props, false);
       return !!target?.enabled && target.ids.has(props.targetId);
     },
     async add(props: AssignmentProps): Promise<void> {
+      checkTarget(props.targetId);
       const before = await snapshot(portal, props, true);
       const { attributes, target, relationship, capability, path } = before;
       if (!target?.enabled) throw new WebFailure(`Enable ${capability} in Developer Portal before assigning.`);
