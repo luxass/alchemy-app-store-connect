@@ -1,63 +1,178 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
-// Apple's openapi.oas.json from the App Store Connect API 4.6.1 archive.
 const raw = readFileSync(process.argv[2] ?? 'openapi.oas.json');
-assert.equal(createHash('sha256').update(raw).digest('hex'),
-  'ba2ab338aa3ecb68948aefa5514d56d22df933422b9d8b5b25f17569e0d3e259');
-const { components: { schemas }, paths } = JSON.parse(raw);
+const checksum = 'ba2ab338aa3ecb68948aefa5514d56d22df933422b9d8b5b25f17569e0d3e259';
+assert.equal(createHash('sha256').update(raw).digest('hex'), checksum, 'Review the new Apple specification before updating the checksum');
+const spec = JSON.parse(raw);
+assert.equal(spec.openapi, '3.0.1');
+const { schemas } = spec.components;
 
-// Only expose scalar fields we can read back. A PATCH field alone does not
-// imply it is safe to manage (for example changing an app's bundle ID).
-const resources = {
-  App: ['primaryLocale', 'accessibilityUrl', 'subscriptionStatusUrl', 'subscriptionStatusUrlForSandbox'],
-  BundleId: ['identifier', 'name', 'platform'],
-  BundleIdCapability: ['capabilityType'],
-  BetaGroup: ['name', 'isInternalGroup', 'hasAccessToAllBuilds', 'publicLinkEnabled', 'publicLinkLimitEnabled', 'publicLinkLimit', 'feedbackEnabled'],
-  AppInfoLocalization: ['locale', 'name', 'subtitle', 'privacyPolicyUrl', 'privacyChoicesUrl', 'privacyPolicyText'],
-  AppStoreVersion: ['platform', 'versionString', 'copyright', 'releaseType', 'earliestReleaseDate'],
-  AppStoreVersionLocalization: ['locale', 'description', 'keywords', 'marketingUrl', 'promotionalText', 'supportUrl', 'whatsNew'],
-  SubscriptionGroup: ['referenceName'],
-  Subscription: ['productId', 'name', 'subscriptionPeriod', 'reviewNote', 'groupLevel'],
-};
+// Apple returns these values on reads. Keep the shared input and filter types intact.
+const bundle = schemas.BundleId.properties.attributes.properties;
+const settings = schemas.BundleIdCapability.properties.attributes.properties.settings;
+assert.equal(bundle.platform.$ref, '#/components/schemas/BundleIdPlatform');
+assert(!schemas.BundleIdPlatform.enum.includes('SERVICES') && !settings.nullable);
+bundle.platform = { oneOf: [bundle.platform, { enum: ['SERVICES'] }] };
+settings.nullable = true;
 
-function scalar(field) {
-  if (field.$ref) return scalar(schemas[field.$ref.split('/').pop()]);
-  if (field.enum) return field.enum.map(value => JSON.stringify(value)).join(' | ');
-  assert(['string', 'integer', 'boolean'].includes(field.type));
-  return field.type === 'integer' ? 'number' : field.type;
+const quote = JSON.stringify;
+
+function union(types) {
+  return [...new Set(types)].join(' | ') || 'never';
 }
 
-const output = ['// Generated from Apple API 4.6.1 by scripts/generate.mjs. Do not edit.'];
-const bindings = {};
-for (const [name, fields] of Object.entries(resources)) {
-  const response = schemas[name].properties;
-  const [type] = response.type.enum;
-  const create = schemas[name + 'CreateRequest']?.properties.data.properties;
-  const patch = schemas[name + 'UpdateRequest'].properties.data.properties.attributes.properties;
-  const item = paths[`/v1/${type}/{id}`];
-  assert(item.patch);
-  if (name !== 'App') assert(create && paths[`/v1/${type}`].post && item.delete);
-  const relationship = create?.relationships?.required[0];
-  const parent = relationship && create.relationships.properties[relationship].properties.data.properties.type.enum[0];
-  assert(paths[parent ? `/v1/${parent}/{id}/${type}` : `/v1/${type}`].get);
-  const required = create?.attributes.required ?? [];
-  const writable = fields.filter(key => patch[key] && key !== 'versionString' && key !== 'capabilityType');
-  const parentKey = relationship === 'bundleId' ? 'bundleId' : relationship && `${relationship}Id`;
-  bindings[name] = { type, relationship, parent, parentKey, fields, required, writable, getById: !!item.get };
-  output.push('', `export interface ${name}Props {`);
-  if (relationship) output.push(`  ${parentKey}: string;`);
-  if (name === 'App') output.push('  bundleId: string;');
-  for (const key of fields) {
-    const field = (create?.attributes.properties ?? patch)[key];
-    assert.equal(scalar(field), scalar(response.attributes.properties[key]));
-    if (writable.includes(key)) assert.equal(scalar(field), scalar(patch[key]));
-    output.push(`  ${key}${required.includes(key) ? '' : '?'}: ${scalar(field)};`);
+function objectType({ properties = {}, required = [], additionalProperties }) {
+  // Apple's anyOf branches can require fields typed only in the enclosing schema.
+  const names = new Set([...Object.keys(properties), ...required]);
+  const fields = [];
+  for (const name of names) {
+    const type = Object.hasOwn(properties, name) ? schemaType(properties[name]) : 'unknown';
+    fields.push(`${quote(name)}${required.includes(name) ? '' : '?'}: ${type};`);
   }
-  output.push('}');
+  if (additionalProperties) {
+    const value = additionalProperties === true ? 'unknown' : schemaType(additionalProperties);
+    fields.push(`[key: string]: ${value};`);
+  }
+  if (!fields.length) return additionalProperties === false ? 'Record<string, never>' : 'object';
+  return `{ ${fields.join(' ')} }`;
 }
-output.push('', 'export interface ResourceProps {');
-for (const name of Object.keys(resources)) output.push(`  ${name}: ${name}Props;`);
-output.push('}', '', `export const bindings = ${JSON.stringify(bindings, null, 2)} as const;`, '');
-writeFileSync(new URL('../src/generated.ts', import.meta.url), output.join('\n'));
+
+function schemaType(schema) {
+  const parts = [];
+  if (schema.$ref) {
+    const name = schema.$ref.split('/').pop().replaceAll('~1', '/').replaceAll('~0', '~');
+    assert(Object.hasOwn(schemas, name), `Unknown schema: ${name}`);
+    parts.push(`Schemas[${quote(name)}]`);
+  }
+  // Some fields[...] query parameters declare an empty enum. Use their base type.
+  if (schema.enum?.length) {
+    parts.push(`(${union(schema.enum.map(value => quote(value)))})`);
+  } else if (schema.type === 'object' || schema.properties || schema.required || schema.additionalProperties !== undefined) {
+    parts.push(objectType(schema));
+  } else if (schema.type === 'array') {
+    parts.push(`Array<${schemaType(schema.items ?? {})}>`);
+  } else if (schema.type === 'integer' || schema.type === 'number') {
+    parts.push('number');
+  } else if (schema.type === 'string') {
+    parts.push(schema.format === 'binary' ? 'Uint8Array' : 'string');
+  } else if (schema.type === 'boolean') {
+    parts.push('boolean');
+  }
+  for (const item of schema.allOf ?? []) parts.push(`(${schemaType(item)})`);
+  for (const alternatives of [schema.oneOf, schema.anyOf]) {
+    if (alternatives) parts.push(`(${union(alternatives.map(schemaType))})`);
+  }
+  if (!parts.length) {
+    assert.deepEqual(schema, {}, 'Unsupported schema');
+    return 'unknown';
+  }
+  const type = parts.join(' & ');
+  return schema.nullable ? `${type} | null` : type;
+}
+
+function inputType(parameters, operation) {
+  const fields = [];
+  for (const location of ['path', 'query']) {
+    const properties = Object.create(null);
+    const required = [];
+    for (const parameter of parameters) {
+      if (parameter.in !== location) continue;
+      const { name, schema, required: mandatory } = parameter;
+      properties[name] = schema;
+      if (location === 'path' || mandatory) required.push(name);
+    }
+    if (!Object.keys(properties).length) continue;
+    fields.push(`${location}${required.length ? '' : '?'}: ${objectType({ properties, required })};`);
+  }
+  if (operation.requestBody) {
+    const bodies = Object.values(operation.requestBody.content).map(media => schemaType(media.schema));
+    fields.push(`body: ${union(bodies)};`);
+  }
+  return `{ ${fields.join(' ')} }`;
+}
+
+function parametersFor(path, item, operation) {
+  // Operation parameters override path parameters of the same name and location.
+  const parameters = new Map();
+  for (const param of [...item.parameters ?? [], ...operation.parameters ?? []]) {
+    if (param.in === 'path') {
+      assert(param.name === 'id' && param.required && path.includes('{id}'));
+    } else {
+      assert(param.in === 'query' && param.style === 'form');
+      if (param.schema.type === 'array') assert.equal(param.explode, false);
+    }
+    parameters.set(param.in + ':' + param.name, param);
+  }
+  return [...parameters.values()];
+}
+
+const operations = [];
+const routes = new Map();
+for (const [path, item] of Object.entries(spec.paths)) {
+  for (const [method, operation] of Object.entries(item)) {
+    if (method === 'parameters') continue;
+    const id = operation.operationId;
+    assert(id && !routes.has(id), 'Missing or duplicate operation: ' + method + ' ' + path);
+    assert(['get', 'post', 'patch', 'delete'].includes(method));
+    const params = parametersFor(path, item, operation);
+    const required = params.filter(p => p.in === 'query' && p.required).map(p => p.name);
+    if (operation.requestBody) {
+      assert(operation.requestBody.required);
+      assert.deepEqual(Object.keys(operation.requestBody.content), ['application/json']);
+    }
+
+    const formats = new Set();
+    const outputs = [];
+    for (const [status, response] of Object.entries(operation.responses)) {
+      if (!status.startsWith('2')) continue;
+      if (!response.content) outputs.push('void');
+      for (const [mime, media] of Object.entries(response.content ?? {})) {
+        assert(mime.endsWith('json') || mime === 'text/csv' || mime === 'application/a-gzip');
+        formats.add(mime);
+        if (mime !== 'text/csv' || !response.content['application/json']) {
+          outputs.push(schemaType(media.schema));
+        }
+      }
+    }
+    assert(outputs.length, 'Missing response: ' + id);
+    const accept = [...formats].sort(); // Prefer JSON when CSV is also available.
+    routes.set(id, [method.toUpperCase(), path, required, !!operation.requestBody, accept]);
+    operations.push(
+      '  ' + quote(id) + ': {',
+      '    input: ' + inputType(params, operation) + ';',
+      '    output: ' + union(outputs) + ';',
+      '  };',
+    );
+  }
+}
+
+const directory = new URL('../src/generated/', import.meta.url);
+mkdirSync(directory, { recursive: true });
+function write(file, lines) {
+  const header = '// Generated from App Store Connect ' + spec.info.version + ' by scripts/generate.mjs. Do not edit.';
+  writeFileSync(new URL(file, directory), [header, ...lines, ''].join('\n'));
+}
+
+write('Schemas.ts', [
+  'export interface Schemas {',
+  ...Object.entries(schemas).map(([name, schema]) => '  ' + quote(name) + ': ' + schemaType(schema) + ';'),
+  '}',
+]);
+write('Operations.ts', [
+  "import type { Schemas } from './Schemas.js';",
+  '',
+  'export interface Operations {',
+  ...operations,
+  '}',
+]);
+write('Routes.ts', [
+  "import type { Operations } from './Operations.js';",
+  '',
+  'export type Route = readonly [method: string, path: string, requiredQuery: readonly string[], body: boolean, formats: readonly string[]];',
+  'export const routes = {',
+  ...Array.from(routes, ([id, route]) => '  ' + quote(id) + ': ' + quote(route) + ','),
+  '} as const satisfies Record<keyof Operations, Route>;',
+]);
+console.log(spec.info.version, routes.size, 'operations,', Object.keys(schemas).length, 'schemas');
