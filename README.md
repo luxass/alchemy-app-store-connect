@@ -151,6 +151,21 @@ Each provider implements its own `read`, `diff`, `reconcile` and `delete` method
 
 Edit the nine convenience providers directly. For the generated modules in `src/Resources` and `src/Relationships`, change the [instance template](scripts/instance-module.mjs) or [relationship template](scripts/relationship-module.mjs), then regenerate. [Instance.ts](src/Instance.ts) and [Relationship.ts](src/Relationship.ts) contain shared validation, state projections and comparisons. [scripts/providers.mjs](scripts/providers.mjs) generates the registration list and read-only query providers.
 
+## Local key storage (optional)
+
+The separate `@luxass/alchemy-app-store-connect/bootstrap` entry point uses the 1Password CLI v2 (`op`). Sign in to the intended account locally. Do not call it from an Alchemy resource or a CI job. Ordinary provider imports never run `op`.
+
+```ts
+import { bootstrapAppleKey } from '@luxass/alchemy-app-store-connect/bootstrap';
+
+// A fresh synthetic P-256 key, not an Apple credential.
+await bootstrapAppleKey({ mode: 'test', vault: 'Sandbox' });
+```
+
+Test mode creates a unique document, reads it back and archives its returned ID, even on verification failure. Archiving is not deletion. If creation returns no trustworthy ID, inspect the vault before retrying. An interrupted process or a failed archive can require manual cleanup.
+
+For a real key, download the file in Apple's portal. Supply `vault`, `title` and `file` to each mode. `plan` checks the file and title without writing. `import` creates a new document and compares its bytes with the original. `verify` checks an existing document without changing it. The CLI must be able to list the vault and read the document. Use unique titles and do not run concurrent imports. No mode deletes the file or checks the key's role, validity or status with Apple.
+
 ## Observed response fields
 
 Apple returns Services IDs in bundle ID lookups with platform `SERVICES`. It can also return `null` for capability settings. [Response overrides](scripts/observed-responses.mjs) apply only while generating response types. They do not change the pinned snapshot, the platform filter or accepted creation inputs. Review these overrides on each schema upgrade.
