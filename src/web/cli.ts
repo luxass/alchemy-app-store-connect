@@ -7,18 +7,22 @@ import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import { Effect } from 'effect';
 import { openBrowser } from './Browser.js';
 import { checkAccount, currentAccount, iris, webAccount, WebFailure, type WebAccount } from './Iris.js';
 import { createDeveloperKey, revokeDeveloperKey } from './Keys.js';
 import { webOperations } from './Operations.js';
 import { developerPortal, developerTeams, type Portal } from './Portal.js';
+import { webClient, type AppleWebError } from './Session.js';
 
 const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments]]
+       apple-web check [--developer]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
        apple-web create-sign-in-key | revoke-sign-in-key
 
-Opens a temporary Chrome or Chromium window. Sign in directly with Apple.
+Login opens a temporary Chrome or Chromium window. Sign in directly with Apple.
+Check uses the running session and prints counts, not resource names or key IDs.
 Login is read-only by default. Keep this terminal open.
 Key commands require separate confirmation and never download private keys.`;
 
@@ -81,6 +85,34 @@ async function manageDeveloperKey(portal: Portal, action: string, kind: 'apnsKey
   }
 }
 
+async function checkAccess(developer: boolean, ask: (label: string) => Promise<string>) {
+  if (!process.env.APPLE_WEB_SOCKET) throw new WebFailure('Set APPLE_WEB_SOCKET from the running login terminal.');
+  const account = await ask('Apple Account email from login: ');
+  const providerId = Number(await ask('Numeric App Store Connect provider ID: '));
+  const teamId = developer ? await ask('Developer Program team ID: ') : undefined;
+  if (developer && !/^[A-Z0-9]{10}$/.test(teamId ?? '')) throw new WebFailure('Expected a 10-character Developer Program team ID.');
+  const client = webClient({ ...webAccount({ account, providerId }), teamId });
+  const reads: [string, Effect.Effect<readonly unknown[], AppleWebError>][] = [
+    ['Team API keys', client.listKeys('apiKey')],
+  ];
+  if (developer) reads.push(
+    ['App Groups', client.listIdentifiers('appGroup')],
+    ['Services IDs', client.listIdentifiers('serviceId')],
+    ['iCloud containers', client.listIdentifiers('iCloudContainer')],
+    ['APNs keys', client.listKeys('apnsKey')],
+    ['Sign in with Apple keys', client.listKeys('signInKey')],
+  );
+  for (const [label, read] of reads) {
+    await Effect.runPromise(read.pipe(Effect.match({
+      onSuccess: rows => console.log(label + ': ' + rows.length),
+      onFailure: error => {
+        console.error(label + ': ' + error.message);
+        process.exitCode = 1;
+      },
+    })));
+  }
+}
+
 async function main(args: string[]) {
   const [command, ...flags] = args;
   if (!command || command === '--help') return console.log(help);
@@ -91,12 +123,14 @@ async function main(args: string[]) {
     createIdentifiers: flags.includes('--allow-identifier-creation'),
     addAssignments: flags.includes('--allow-assignments'),
   };
-  if (command === 'login') {
+  if (command === 'check') {
+    if (flags.length > 1 || (flags.length && !developer)) throw new WebFailure(help);
+  } else if (command === 'login') {
     if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments'].includes(flag)) ||
       (!developer && (permissions.createIdentifiers || permissions.addAssignments))) throw new WebFailure(help);
   } else if (flags.length || (!developerKey && !['create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === 'win32') throw new WebFailure('Run apple-web in an interactive macOS or Linux terminal.');
-  const directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
+  let directory: string | undefined;
   const terminal = createInterface({ input: stdin, output: stdout });
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -106,6 +140,11 @@ async function main(args: string[]) {
   process.once('SIGTERM', stop);
   const ask = async (label: string) => (await terminal.question(label, { signal: controller.signal })).trim();
   try {
+    if (command === 'check') {
+      await checkAccess(developer, ask);
+      return;
+    }
+    directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
     await chmod(directory, 0o700);
     const browser = await openBrowser(join(directory, 'profile'));
     let signedIn = false;
@@ -167,7 +206,7 @@ async function main(args: string[]) {
     throw error;
   } finally {
     terminal.close();
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

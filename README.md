@@ -136,6 +136,8 @@ node dist/web/cli.js login --developer
 
 Sign in to App Store Connect as above. When prompted, open `https://developer.apple.com/account/` in a **second tab of the same window**. Sign in there and leave both tabs open. Select the Developer Program team by its 10-character ID. This is separate from the numeric App Store Connect provider ID. Check both selections before you enable writes.
 
+In another terminal, run the printed export command, then run `node dist/web/cli.js check --developer`. Enter the same email, provider ID and team ID. The command reports counts for each identifier and key list. A zero count means the request succeeded but returned no records. A failed read prints an error for that list and sets a nonzero exit code. The check never creates or changes a resource. To check only App Store Connect team API keys, omit `--developer`.
+
 Pass `teamId` alongside `account` and `providerId` to `Web.providers()` or `Web.webClient()`. For example, to check access without printing resource names or key IDs:
 
 ```ts
