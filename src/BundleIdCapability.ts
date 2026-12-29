@@ -1,0 +1,92 @@
+import { isResolved } from 'alchemy/Diff';
+import * as Provider from 'alchemy/Provider';
+import { Resource } from 'alchemy/Resource';
+import { Effect, Stream } from 'effect';
+import { AppleApi } from './AppleApi.js';
+import type { AppleClient, Schemas } from './client.js';
+import { changes, fail, missing, observed, ownership, unique } from './observed.js';
+import type { Providers } from './Providers.js';
+
+export type BundleIdCapabilityProps = Schemas['BundleIdCapabilityCreateRequest']['data']['attributes'] & { bundleId: string };
+type CapabilityLookup = Pick<BundleIdCapabilityProps, 'bundleId' | 'capabilityType'>;
+type CapabilityAttributes = Pick<Schemas['BundleIdCapability'], 'id' | 'type' | 'attributes'> & { bundleId: string };
+
+export type BundleIdCapability = Resource<
+  'AppStoreConnect.BundleIdCapability', BundleIdCapabilityProps, CapabilityAttributes, never, Providers, CapabilityLookup
+>;
+export const BundleIdCapability = Resource<BundleIdCapability>('AppStoreConnect.BundleIdCapability', {
+  defaultRemovalPolicy: 'retain',
+});
+
+// There is no capability GET by ID. Apple can reject the related endpoint even when include works.
+const findCapability = Effect.fn(function* (client: AppleClient, { bundleId, capabilityType }: CapabilityLookup) {
+  if (!bundleId || !capabilityType) return yield* fail('BundleIdCapability requires bundleId and capabilityType');
+  const pages = yield* Stream.runCollect(client.pages('bundleIds_getCollection', {
+    query: { 'filter[id]': [bundleId], include: ['bundleIdCapabilities'], 'limit[bundleIdCapabilities]': 50 },
+  }));
+  const matches: Schemas['BundleIdCapability'][] = [];
+  for (const page of pages) {
+    const bundle = page.data.find(item => item.id === bundleId);
+    if (!bundle) continue;
+    const relation = bundle.relationships?.bundleIdCapabilities;
+    const refs = relation?.data;
+    const paging = relation?.meta?.paging;
+    if (!refs || paging?.nextCursor || (paging?.total !== undefined && paging.total > refs.length)) {
+      return yield* fail('Incomplete capability list for bundle ' + bundleId);
+    }
+    for (const ref of refs) {
+      const item = page.included?.find(item => item.type === 'bundleIdCapabilities' && item.id === ref.id);
+      if (item?.type !== 'bundleIdCapabilities' || !item.attributes?.capabilityType) {
+        return yield* fail('Missing included capability ' + ref.id);
+      }
+      if (item.attributes.capabilityType === capabilityType) matches.push(item);
+    }
+  }
+  const match = yield* unique('BundleIdCapability', matches);
+  if (match) return { ...yield* observed(match, 'bundleIdCapabilities'), bundleId };
+});
+
+const settingsPatch = Effect.fn(function* (props: BundleIdCapabilityProps, output: CapabilityAttributes) {
+  if (props.bundleId !== output.bundleId || props.capabilityType !== output.attributes?.capabilityType) {
+    return yield* fail('Cannot change the bundle or capability type of BundleIdCapability');
+  }
+  return changes({ settings: props.settings }, output.attributes);
+});
+
+export const BundleIdCapabilityProvider = () => Provider.effect(BundleIdCapability, Effect.map(AppleApi, client => ({
+  stables: ['id', 'bundleId'],
+  lookup: props => findCapability(client, props),
+  read: Effect.fn(function* ({ olds, output }) {
+    const live = yield* findCapability(client, olds);
+    if (output && live?.id === output.id) return live;
+    return yield* ownership(live, output);
+  }),
+  diff: Effect.fn(function* ({ news, output }) {
+    if (!output || !isResolved(news)) return;
+    const patch = yield* settingsPatch(news, output);
+    return { action: Object.keys(patch).length ? 'update' : 'noop' } as const;
+  }),
+  reconcile: Effect.fn(function* ({ news, output }) {
+    const { bundleId, ...attributes } = news;
+    if (!output) {
+      if (yield* findCapability(client, news)) return yield* fail('BundleIdCapability already exists; review the plan and adopt it');
+      const created = yield* client.call('bundleIdCapabilities_createInstance', {
+        body: { data: {
+          type: 'bundleIdCapabilities', attributes,
+          relationships: { bundleId: { data: { type: 'bundleIds', id: bundleId } } },
+        } },
+      });
+      return { ...yield* observed(created.data, 'bundleIdCapabilities'), bundleId };
+    }
+    const patch = yield* settingsPatch(news, output);
+    if (!Object.keys(patch).length) return output;
+    const { id } = output;
+    const response = yield* client.call('bundleIdCapabilities_updateInstance', {
+      path: { id }, body: { data: { type: 'bundleIdCapabilities', id, attributes: patch } },
+    });
+    return { ...yield* observed(response.data, 'bundleIdCapabilities', id), bundleId };
+  }),
+  delete: ({ output }) => client.call('bundleIdCapabilities_deleteInstance', { path: { id: output.id } }).pipe(
+    Effect.catchTag('AppleHttpError', missing),
+  ),
+} satisfies Provider.ProviderServiceInput<BundleIdCapability>)));

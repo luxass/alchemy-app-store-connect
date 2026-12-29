@@ -7,14 +7,15 @@ import { AdoptPolicy } from 'alchemy/AdoptPolicy';
 import * as Plan from 'alchemy/Plan';
 import * as Stack from 'alchemy/Stack';
 import { Stage } from 'alchemy/Stage';
-import { Effect } from 'effect';
+import { Effect, Redacted } from 'effect';
 import * as Apple from '@luxass/alchemy-app-store-connect';
 
 const credentials = {
+  type: 'team',
   issuerId: 'test-team',
   keyId: 'test-key',
-  privateKey: generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
-    .export({ format: 'pem', type: 'pkcs8' }).toString(),
+  privateKey: Redacted.make(generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
+    .export({ format: 'pem', type: 'pkcs8' }).toString()),
 };
 
 function testStack() {

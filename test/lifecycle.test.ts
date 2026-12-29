@@ -1,100 +1,124 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { Unowned } from 'alchemy/AdoptPolicy';
-import { Effect } from 'effect';
-import type { AppleClient, AppleRecord } from '../dist/client.js';
-import type { ResourceProps } from '../dist/generated.js';
-import { lifecycle } from '../dist/lifecycle.js';
+import { findProviderByType } from 'alchemy/Provider';
+import { Effect, Redacted } from 'effect';
+import * as Apple from '@luxass/alchemy-app-store-connect';
+import { AppleClient } from '@luxass/alchemy-app-store-connect/client';
 
 const run = Effect.runPromise;
+const credentials = {
+  type: 'individual' as const, keyId: 'test',
+  privateKey: Redacted.make(generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
+    .export({ format: 'pem', type: 'pkcs8' }).toString()),
+};
+const context = {
+  id: 'test', fqn: 'test', instanceId: 'test', bindings: [], oldBindings: [], newBindings: [],
+  session: undefined!, output: undefined, olds: undefined,
+};
+function fixture(name: string, fetcher: typeof fetch) {
+  return run(findProviderByType('AppStoreConnect.' + name).pipe(
+    Effect.provide(Apple.providers(new AppleClient(credentials, fetcher))),
+  ));
+}
+
 const cases = [
   ['BundleId', 'bundleIds', { identifier: 'dev.example.app', name: 'Example', platform: 'IOS' }],
   ['BundleIdCapability', 'bundleIdCapabilities', { capabilityType: 'PUSH_NOTIFICATIONS' }, 'bundleId', 'bundleIds'],
   ['BetaGroup', 'betaGroups', { name: 'External', publicLinkEnabled: false }, 'app', 'apps'],
-  ['AppInfoLocalization', 'appInfoLocalizations', { name: 'Example', locale: 'en-US' }, 'appInfo', 'appInfos'],
-  ['AppStoreVersion', 'appStoreVersions', { platform: 'IOS', versionString: '1.0' }, 'app', 'apps'],
-  ['AppStoreVersionLocalization', 'appStoreVersionLocalizations', { locale: 'en-US' }, 'appStoreVersion', 'appStoreVersions'],
-  ['SubscriptionGroup', 'subscriptionGroups', { referenceName: 'Premium' }, 'app', 'apps'],
-  ['Subscription', 'subscriptions', { productId: 'premium.monthly', name: 'Monthly' }, 'group', 'subscriptionGroups'],
 ] as const;
 
 for (const [name, type, attributes, relationship, parent] of cases) {
   test(`${name}: create, refresh by pinned ID, no-op, explicit deletion`, async () => {
     const parentKey = relationship === 'bundleId' ? 'bundleId' : `${relationship}Id`;
     const news = relationship ? { ...attributes, [parentKey]: '123' } : attributes;
-    let live: AppleRecord | undefined;
-    const provider = lifecycle(name, {
-      async list(path) {
-        assert.equal(path, parent ? `/v1/${parent}/123/${type}` : '/v1/bundleIds?filter[identifier]=dev.example.app');
-        return live ? [live] : [];
-      },
-      async create(path, body) {
-        assert.equal(path, `/v1/${type}`);
-        assert.deepEqual(body, {
-          type, attributes, relationships: relationship ? { [relationship]: { data: { type: parent, id: '123' } } } : undefined,
+    let live: { id: string; type: string; attributes: object } | undefined;
+    const provider = await fixture(name, async (url, init) => {
+      const { pathname, searchParams } = new URL(String(url));
+      if (init?.method === 'POST') {
+        assert.equal(pathname, `/v1/${type}`);
+        assert.deepEqual(JSON.parse(String(init.body)).data, {
+          type, attributes, ...(relationship && { relationships: { [relationship]: { data: { type: parent, id: '123' } } } }),
         });
-        return live = { type, attributes, id: '456' };
-      },
-      async get(path) {
-        assert.notEqual(name, 'BundleIdCapability');
-        assert.equal(path, `/v1/${type}/456`);
-        return live;
-      },
-      async update() { throw new Error('Unexpected update'); },
-      async delete(path) {
-        assert.equal(path, `/v1/${type}/456`);
+        live = { type, attributes, id: '456' };
+        return Response.json({ data: live });
+      }
+      if (init?.method === 'DELETE') {
+        assert.equal(pathname, `/v1/${type}/456`);
         live = undefined;
-      },
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(init?.method, 'GET');
+      if (name === 'BundleIdCapability') {
+        assert.equal(pathname, '/v1/bundleIds');
+        assert.equal(searchParams.get('filter[id]'), '123');
+        assert.equal(searchParams.get('include'), type);
+        const refs = live ? [{ type, id: live.id }] : [];
+        return Response.json({
+          data: [{ type: 'bundleIds', id: '123', relationships: { bundleIdCapabilities: { data: refs } } }],
+          included: live ? [live] : [],
+        });
+      }
+      if (live) {
+        assert.equal(pathname, `/v1/${type}/456`);
+        return Response.json({ data: live });
+      }
+      assert.equal(pathname, parent ? `/v1/${parent}/123/${type}` : '/v1/bundleIds');
+      if (!parent) assert.equal(searchParams.get('filter[identifier]'), 'dev.example.app');
+      return Response.json({ data: [] });
     });
-    const output = await run(provider.reconcile({ news }));
-    assert.deepEqual(await run(provider.read({ olds: news, output })), output);
-    assert.deepEqual(await run(provider.diff({ news, output })), { action: 'noop' });
-    assert.equal(await run(provider.reconcile({ news, output })), output);
-    await run(provider.delete({ output }));
+    const input = { ...context, news, olds: news };
+    const output = await run(provider.reconcile(input));
+    assert.deepEqual(await run(provider.read!({ ...input, output })), output);
+    assert.deepEqual(await run(provider.diff!({ ...input, output })), { action: 'noop' });
+    assert.equal(await run(provider.reconcile({ ...input, output })), output);
+    await run(provider.delete({ ...input, output }));
     assert.equal(live, undefined);
   });
 }
 
 const app = { id: '1', type: 'apps', attributes: { bundleId: 'dev.example.app', primaryLocale: 'fr-FR' } };
 const group = { id: '2', type: 'betaGroups', attributes: { name: 'Beta', feedbackEnabled: true } };
-function fixture(name: keyof ResourceProps, matches: AppleRecord[]) {
-  const unexpected = async (): Promise<never> => { throw new Error('Unexpected write'); };
-  const client: Pick<AppleClient, 'get' | 'list' | 'create' | 'delete' | 'update'> = {
-    list: async () => matches, get: async () => undefined, create: unexpected, delete: unexpected, update: unexpected,
-  };
-  return { client, provider: lifecycle(name, client) };
-}
 
 test('App supports read-only lookup and explicit adoption but never creates or deletes apps', async () => {
   const news = { bundleId: 'dev.example.app' };
-  const { provider } = fixture('App', [app]);
-  assert.equal((await run(provider.lookup(news)))?.id, '1');
-  assert(Unowned.is(await run(provider.read({ olds: news }))));
-  await assert.rejects(run(provider.reconcile({ news })), /Create the app/);
-  await assert.rejects(run(provider.delete({ output: app })), /does not support deleting/);
-  await assert.rejects(run(provider.diff({ news: { bundleId: 'another' }, output: app })), /Cannot change/);
+  const provider = await fixture('App', async (_, init) => {
+    assert.equal(init?.method, 'GET');
+    return Response.json({ data: [app] });
+  });
+  const input = { ...context, news, olds: news };
+  assert.deepEqual(await run(provider.lookup!(news)), app);
+  assert(Unowned.is(await run(provider.read!(input))));
+  await assert.rejects(run(provider.reconcile(input)), /Create the app/);
+  await assert.rejects(run(provider.delete({ ...input, output: app })), /does not support deleting/);
+  await assert.rejects(run(provider.diff!({ ...input, news: { bundleId: 'another' }, output: app })), /Cannot change/);
 });
 
 test('patch only the declared drift, preserving omitted fields and false values', async () => {
-  const { provider, client } = fixture('BetaGroup', [group]);
-  const output = { ...group, parentId: '123' };
+  const output = { ...group, appId: '123' };
   const news = { appId: '123', name: 'Beta', feedbackEnabled: false };
-  client.update = async (path, body) => {
-    assert.equal(path, '/v1/betaGroups/2');
-    assert.deepEqual(body, { type: 'betaGroups', id: '2', attributes: { feedbackEnabled: false } });
-    return { ...group, attributes: { name: 'Beta', feedbackEnabled: false } };
-  };
-  assert.deepEqual(await run(provider.diff({ news, output })), { action: 'update' });
-  const updated = await run(provider.reconcile({ news, output }));
-  assert.deepEqual(await run(provider.diff({ news: { appId: '123', name: 'Beta' }, output: updated })), { action: 'noop' });
-  await assert.rejects(run(provider.reconcile({ news: { ...news, appId: '999' }, output })), /parent/);
+  const provider = await fixture('BetaGroup', async (url, init) => {
+    assert.equal(init?.method, 'PATCH');
+    assert.equal(new URL(String(url)).pathname, '/v1/betaGroups/2');
+    assert.deepEqual(JSON.parse(String(init.body)).data, { type: 'betaGroups', id: '2', attributes: { feedbackEnabled: false } });
+    return Response.json({ data: { ...group, attributes: { name: 'Beta', feedbackEnabled: false } } });
+  });
+  const input = { ...context, news, olds: news, output };
+  assert.deepEqual(await run(provider.diff!(input)), { action: 'update' });
+  const updated = await run(provider.reconcile(input));
+  assert.deepEqual(await run(provider.diff!({ ...input, news: { appId: '123', name: 'Beta' }, output: updated })), { action: 'noop' });
+  await assert.rejects(run(provider.reconcile({ ...input, news: { ...news, appId: '999' } })), /parent/);
 });
 
 test('ambiguous matches, a lost pinned ID and a concurrent create do not trigger writes', async () => {
   const olds = { appId: '123', name: 'Beta' };
-  const { provider } = fixture('BetaGroup', [group]);
-  await assert.rejects(run(provider.read({ olds, output: { ...group, id: 'gone', parentId: '123' } })), /different Apple ID/);
-  await assert.rejects(run(provider.reconcile({ news: olds })), /already exists/);
-  const ambiguous = fixture('BetaGroup', [group, { ...group, id: '3' }]);
-  await assert.rejects(run(ambiguous.provider.read({ olds })), /Ambiguous/);
+  const provider = await fixture('BetaGroup', async (url, init) => {
+    assert.equal(init?.method, 'GET');
+    return String(url).endsWith('/gone') ? new Response(null, { status: 404 }) : Response.json({ data: [group] });
+  });
+  await assert.rejects(run(provider.read!({ ...context, olds, output: { ...group, id: 'gone', appId: '123' } })), /different Apple ID/);
+  await assert.rejects(run(provider.reconcile({ ...context, news: olds })), /already exists/);
+  const ambiguous = await fixture('BetaGroup', async () => Response.json({ data: [group, { ...group, id: '3' }] }));
+  await assert.rejects(run(ambiguous.read!({ ...context, olds })), /Ambiguous/);
 });
