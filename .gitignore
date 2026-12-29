@@ -3,5 +3,5 @@ dist/
 .env*
 *.p8
 *.tgz
+/openapi.oas.json
 .alchemy/
-openapi.oas.json
