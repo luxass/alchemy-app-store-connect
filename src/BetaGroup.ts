@@ -1,37 +1,44 @@
+import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from './AppleApi.js';
 import type { AppleClient, Schemas } from './client.js';
-import { changes, fail, missing, observed, ownership, records, unique } from './observed.js';
+import { records, unique } from './Pagination.js';
+import { changes, fail, missing, validateIdentity } from './ResourceState.js';
 import type { Providers } from './Providers.js';
 
 export type BetaGroupProps = Schemas['BetaGroupCreateRequest']['data']['attributes'] & { appId: string };
 type BetaGroupLookup = Pick<BetaGroupProps, 'appId' | 'name'>;
-type BetaGroupAttributes = Pick<Schemas['BetaGroup'], 'id' | 'type' | 'attributes'> & { appId: string };
+type BetaGroupAttributes = NonNullable<Schemas['BetaGroup']['attributes']> & { id: string; appId: string };
 
 export type BetaGroup = Resource<'AppStoreConnect.BetaGroup', BetaGroupProps, BetaGroupAttributes, never, Providers, BetaGroupLookup>;
 export const BetaGroup = Resource<BetaGroup>('AppStoreConnect.BetaGroup', { defaultRemovalPolicy: 'retain' });
+
+const toAttributes = Effect.fn(function* (record: Schemas['BetaGroup'], appId: string, expectedId?: string) {
+  yield* validateIdentity(record, 'betaGroups', expectedId);
+  return { ...record.attributes, id: record.id, appId };
+});
 
 const findGroup = Effect.fn(function* (client: AppleClient, { appId, name }: BetaGroupLookup) {
   if (!appId || !name) return yield* fail('BetaGroup requires appId and name');
   const groups = yield* records(client.pages('apps_betaGroups_getToManyRelated', { path: { id: appId } }));
   const group = yield* unique('BetaGroup', groups.filter(group => group.attributes?.name === name));
-  if (group) return { ...yield* observed(group, 'betaGroups'), appId };
+  if (group) return yield* toAttributes(group, appId);
 });
 
 const groupPatch = Effect.fn(function* (props: BetaGroupProps, output: BetaGroupAttributes) {
   const { appId, isInternalGroup, hasAccessToAllBuilds, ...mutable } = props;
   if (appId !== output.appId) return yield* fail('Cannot change the parent app of BetaGroup');
   if (!props.name) return yield* fail('BetaGroup requires name');
-  if (isInternalGroup !== undefined && isInternalGroup !== output.attributes?.isInternalGroup) {
+  if (isInternalGroup !== undefined && isInternalGroup !== output.isInternalGroup) {
     return yield* fail('Cannot change BetaGroup.isInternalGroup');
   }
-  if (hasAccessToAllBuilds !== undefined && hasAccessToAllBuilds !== output.attributes?.hasAccessToAllBuilds) {
+  if (hasAccessToAllBuilds !== undefined && hasAccessToAllBuilds !== output.hasAccessToAllBuilds) {
     return yield* fail('Cannot change BetaGroup.hasAccessToAllBuilds');
   }
-  return changes(mutable, output.attributes);
+  return changes(mutable, output);
 });
 
 export const BetaGroupProvider = () => Provider.effect(BetaGroup, Effect.map(AppleApi, client => ({
@@ -42,9 +49,12 @@ export const BetaGroupProvider = () => Provider.effect(BetaGroup, Effect.map(App
       const response = yield* client.call('betaGroups_getInstance', { path: { id: output.id } }).pipe(
         Effect.catchTag('AppleHttpError', missing),
       );
-      if (response) return { ...yield* observed(response.data, 'betaGroups', output.id), appId: output.appId };
+      if (response) return yield* toAttributes(response.data, output.appId, output.id);
     }
-    return yield* ownership(yield* findGroup(client, olds), output);
+    const match = yield* findGroup(client, olds);
+    if (!match) return undefined;
+    if (output) return yield* fail('BetaGroup now has a different Apple ID');
+    return Unowned(match);
   }),
   diff: Effect.fn(function* ({ news, output }) {
     if (!output || !isResolved(news)) return;
@@ -61,7 +71,7 @@ export const BetaGroupProvider = () => Provider.effect(BetaGroup, Effect.map(App
           relationships: { app: { data: { type: 'apps', id: appId } } },
         } },
       });
-      return { ...yield* observed(created.data, 'betaGroups'), appId };
+      return yield* toAttributes(created.data, appId);
     }
     const patch = yield* groupPatch(news, output);
     if (!Object.keys(patch).length) return output;
@@ -69,7 +79,7 @@ export const BetaGroupProvider = () => Provider.effect(BetaGroup, Effect.map(App
     const response = yield* client.call('betaGroups_updateInstance', {
       path: { id }, body: { data: { type: 'betaGroups', id, attributes: patch } },
     });
-    return { ...yield* observed(response.data, 'betaGroups', id), appId };
+    return yield* toAttributes(response.data, appId, id);
   }),
   delete: ({ output }) => client.call('betaGroups_deleteInstance', { path: { id: output.id } }).pipe(
     Effect.catchTag('AppleHttpError', missing),

@@ -13,6 +13,8 @@ Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). S
 
 All resources default to retention. Existing matches require explicit adoption before the provider can change them. Lookup never transfers ownership.
 
+Resource outputs and lookups expose Apple attributes directly. For example, use `bundle.id`, `bundle.identifier` and `bundle.platform`. The public client and `Apple.query` return the original JSON:API documents.
+
 ## Resource coverage
 
 The package registers 85 native resources. The four above have handwritten providers. The [generated exports](src/generated/index.ts) include 42 more resources that support creation, 27 that manage existing records only, and 12 relationships. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.

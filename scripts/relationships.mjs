@@ -44,13 +44,15 @@ export function relationships(spec) {
     return yield* fail('${name} requires an explicit membership list (${automatic} must be false)');
   }
 ` : '';
-    const source = `import { isResolved } from 'alchemy/Diff';
+    const source = `import { Unowned } from 'alchemy/AdoptPolicy';
+import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from '../../AppleApi.js';
 import type { AppleClient } from '../../client.js';
-import { fail, linkageIds, missing, ownership } from '../../observed.js';
+import { linkageIds } from '../../Pagination.js';
+import { fail, missing } from '../../ResourceState.js';
 import type { Providers } from '../../Providers.js';
 
 export type ${name}Props = { ${parent}: string; ${member}: string };
@@ -87,7 +89,7 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
   read: Effect.fn(function* ({ olds, output }) {
     const key = yield* identity(olds, output);
     const live = yield* findMembership(client, key);
-    if (!output) return yield* ownership(live);
+    if (!output) return live && Unowned(live);
     if (!live) return yield* fail('${name} was removed; review before adding it again');
     return live;
   }),
@@ -140,13 +142,14 @@ function assignment(spec, name, collection, relation, parent, target) {
   assert.equal(linkage.type, 'object');
   const [type] = linkage.properties.type.enum;
   const operations = [route.get.operationId, route.patch.operationId];
-  const source = `import { isResolved } from 'alchemy/Diff';
+  const source = `import { Unowned } from 'alchemy/AdoptPolicy';
+import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from '../../AppleApi.js';
 import type { AppleClient } from '../../client.js';
-import { fail, ownership } from '../../observed.js';
+import { fail } from '../../ResourceState.js';
 import type { Providers } from '../../Providers.js';
 
 type Lookup = { ${parent}: string };
@@ -167,7 +170,7 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
   lookup: props => find(client, props),
   read: Effect.fn(function* ({ olds, output }) {
     const live = yield* find(client, output ?? olds);
-    if (!output) return yield* ownership(live);
+    if (!output) return live && Unowned(live);
     if (!live) return yield* fail('${name} was cleared; review before assigning again');
     return live;
   }),
