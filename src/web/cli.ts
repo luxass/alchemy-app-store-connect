@@ -16,7 +16,7 @@ import { developerPortal, developerTeams, type Portal } from './Portal.js';
 import { webClient, type AppleWebError } from './Session.js';
 
 const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]]
-       apple-web check [--developer]
+       apple-web check [--developer [--details]]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
        apple-web create-sign-in-key | revoke-sign-in-key
@@ -85,32 +85,60 @@ async function manageDeveloperKey(portal: Portal, action: string, kind: 'apnsKey
   }
 }
 
-async function checkAccess(developer: boolean, ask: (label: string) => Promise<string>) {
+async function checkAccess(developer: boolean, details: boolean, ask: (label: string) => Promise<string>, signal: AbortSignal) {
   if (!process.env.APPLE_WEB_SOCKET) throw new WebFailure('Set APPLE_WEB_SOCKET from the running login terminal.');
   const account = await ask('Apple Account email from login: ');
   const providerId = Number(await ask('Numeric App Store Connect provider ID: '));
   const teamId = developer ? await ask('Developer Program team ID: ') : undefined;
   if (developer && !/^[A-Z0-9]{10}$/.test(teamId ?? '')) throw new WebFailure('Expected a 10-character Developer Program team ID.');
   const client = webClient({ ...webAccount({ account, providerId }), teamId });
-  const reads: [string, Effect.Effect<readonly unknown[], AppleWebError>][] = [
-    ['Team API keys', client.listKeys('apiKey')],
-  ];
-  if (developer) reads.push(
-    ['Bundle IDs', client.listBundleIds()],
-    ['App Groups', client.listIdentifiers('appGroup')],
-    ['Services IDs', client.listIdentifiers('serviceId')],
-    ['iCloud containers', client.listIdentifiers('iCloudContainer')],
-    ['APNs keys', client.listKeys('apnsKey')],
-    ['Sign in with Apple keys', client.listKeys('signInKey')],
-  );
-  for (const [label, read] of reads) {
-    await Effect.runPromise(read.pipe(Effect.match({
-      onSuccess: rows => console.log(label + ': ' + rows.length),
+  async function inspect<T>(label: string, read: Effect.Effect<T, AppleWebError>, describe: (value: T) => string) {
+    signal.throwIfAborted();
+    return Effect.runPromise(read.pipe(Effect.match({
+      onSuccess: value => {
+        console.log(label + ': ' + describe(value));
+        return value;
+      },
       onFailure: error => {
         console.error(label + ': ' + error.message);
         process.exitCode = 1;
+        return undefined;
       },
-    })));
+    })), { signal });
+  }
+  const count = (rows: readonly unknown[]) => String(rows.length);
+  await inspect('Team API keys', client.listKeys('apiKey'), count);
+  if (!developer) return;
+  const bundles = await inspect('Bundle IDs', client.listBundleIds(), count);
+  await inspect('App Groups', client.listIdentifiers('appGroup'), count);
+  const services = await inspect('Services IDs', client.listIdentifiers('serviceId'), count);
+  await inspect('iCloud containers', client.listIdentifiers('iCloudContainer'), count);
+  await inspect('APNs keys', client.listKeys('apnsKey'), count);
+  await inspect('Sign in with Apple keys', client.listKeys('signInKey'), count);
+  if (!details) return;
+
+  // Resolve typed identifiers against the lists above. Do not query every app or print callback URLs.
+  if (services?.length) {
+    const identifier = await ask('Services ID identifier to check (Enter to skip): ');
+    if (identifier) {
+      const service = services.find(item => item.identifier === identifier);
+      if (!service) {
+        console.error('Services ID not found in this team.');
+        process.exitCode = 1;
+      } else {
+        await inspect('Sign in with Apple', client.getServiceIdDomains(service.id), value =>
+          value.domains.length + ' domains, ' + value.returnUrls.length + ' return URLs');
+      }
+    }
+  }
+  if (bundles?.length) {
+    const identifier = await ask('Bundle identifier to check (Enter to skip): ');
+    if (!identifier) return;
+    const matches = bundles.filter(item => item.identifier === identifier);
+    if (matches.length !== 1) throw new WebFailure('Expected one matching bundle identifier in this team.');
+    for (const kind of ['appGroup', 'iCloudContainer', 'merchantId'] as const) {
+      await inspect(kind + ' links', client.listAssignments({ bundleId: matches[0].id, kind }), count);
+    }
   }
 }
 
@@ -126,7 +154,9 @@ async function main(args: string[]) {
     replaceDomains: flags.includes('--allow-service-id-domains'),
   };
   if (command === 'check') {
-    if (flags.length > 1 || (flags.length && !developer)) throw new WebFailure(help);
+    if (flags.some(flag => flag !== '--developer' && flag !== '--details') || (flags.length && !developer)) {
+      throw new WebFailure(help);
+    }
   } else if (command === 'login') {
     if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
       (!developer && (permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains))) throw new WebFailure(help);
@@ -143,7 +173,7 @@ async function main(args: string[]) {
   const ask = async (label: string) => (await terminal.question(label, { signal: controller.signal })).trim();
   try {
     if (command === 'check') {
-      await checkAccess(developer, ask);
+      await checkAccess(developer, flags.includes('--details'), ask, controller.signal);
       return;
     }
     directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
