@@ -75,6 +75,15 @@ async function fixture(name, matches) {
   return { client, provider: await loadProvider(name, client) };
 }
 
+test('Services IDs are discoverable without adopting them as universal apps', async () => {
+  const attributes = { identifier: 'dev.example.auth', platform: 'SERVICES', name: 'Auth' };
+  const { provider } = await fixture('BundleId', [{ id: '42', type: 'bundleIds', attributes }]);
+  const output = await run(provider.lookup({ identifier: attributes.identifier }));
+  assert.deepEqual(output.attributes, attributes);
+  const news = { ...attributes, platform: 'UNIVERSAL' };
+  await assert.rejects(run(provider.reconcile({ news, output })), /Cannot change BundleId.platform/);
+});
+
 test('App supports read-only lookup and explicit adoption but never creates or deletes apps', async () => {
   const news = { bundleId: 'dev.example.app' };
   const { provider } = await fixture('App', [app]);

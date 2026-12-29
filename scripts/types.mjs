@@ -1,3 +1,5 @@
+import { observedResponses } from './observed-responses.mjs';
+
 const quote = JSON.stringify;
 
 function union(types) {
@@ -96,7 +98,7 @@ export function generateTypes(spec) {
     '',
     'export interface Schemas {',
   ];
-  for (const [name, schema] of Object.entries(spec.components.schemas)) {
+  for (const [name, schema] of Object.entries(observedResponses(spec))) {
     lines.push(`  ${quote(name)}: ${schemaType(schema)};`);
   }
   lines.push('}', '', 'export interface Operations {');

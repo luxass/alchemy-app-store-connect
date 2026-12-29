@@ -1,6 +1,6 @@
 import { Unowned } from 'alchemy/AdoptPolicy';
 import { Data, Effect } from 'effect';
-import type { AppleRecord } from './client.js';
+import type { AppleRecord, Schemas } from './client.js';
 import { bindings, type ResourceProps } from './generated.js';
 
 type AttributeKey<K extends keyof ResourceProps> = (typeof bindings)[K]['fields'][number]
@@ -8,7 +8,9 @@ type AttributeKey<K extends keyof ResourceProps> = (typeof bindings)[K]['fields'
 
 /** Apple may omit unset attributes in a response. Parent IDs are relationships. */
 export type AppleAttributes<K extends keyof ResourceProps> = Omit<AppleState, 'attributes'> & {
-  attributes: Partial<Pick<ResourceProps[K], AttributeKey<K> & keyof ResourceProps[K]>>;
+  attributes: K extends 'BundleId'
+    ? Pick<NonNullable<Schemas['BundleId']['attributes']>, 'identifier' | 'name' | 'platform'>
+    : Partial<Pick<ResourceProps[K], AttributeKey<K> & keyof ResourceProps[K]>>;
 };
 
 export interface AppleState extends AppleRecord {

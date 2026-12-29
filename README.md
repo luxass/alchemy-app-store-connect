@@ -151,6 +151,10 @@ Each provider implements its own `read`, `diff`, `reconcile` and `delete` method
 
 Edit the nine convenience providers directly. For the generated modules in `src/Resources` and `src/Relationships`, change the [instance template](scripts/instance-module.mjs) or [relationship template](scripts/relationship-module.mjs), then regenerate. [Instance.ts](src/Instance.ts) and [Relationship.ts](src/Relationship.ts) contain shared validation, state projections and comparisons. [scripts/providers.mjs](scripts/providers.mjs) generates the registration list and read-only query providers.
 
+## Observed response fields
+
+Apple returns Services IDs in bundle ID lookups with platform `SERVICES`. It can also return `null` for capability settings. [Response overrides](scripts/observed-responses.mjs) apply only while generating response types. They do not change the pinned snapshot, the platform filter or accepted creation inputs. Review these overrides on each schema upgrade.
+
 ## Update the API contracts
 
 Download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) and extract `openapi.oas.json`. Run `pnpm generate /path/to/openapi.oas.json`. The generator checks the SHA-256 digest of the 4.6.1 snapshot before it reads the schema.
