@@ -15,7 +15,7 @@ import { webOperations } from './Operations.js';
 import { developerPortal, developerTeams, type Portal } from './Portal.js';
 import { webClient, type AppleWebError } from './Session.js';
 
-const help = `Usage: apple-web login [--allow-app-creation] [--developer [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]]
+const help = `Usage: apple-web login [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]]
        apple-web check [--developer [--details]]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
@@ -158,8 +158,8 @@ async function main(args: string[]) {
       throw new WebFailure(help);
     }
   } else if (command === 'login') {
-    if (flags.some(flag => !['--developer', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
-      (!developer && (permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains))) throw new WebFailure(help);
+    if (flags.some(flag => !['--developer', '--debug', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
+      (!developer && (flags.includes('--debug') || permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains))) throw new WebFailure(help);
   } else if (flags.length || (!developerKey && !['create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === 'win32') throw new WebFailure('Run apple-web in an interactive macOS or Linux terminal.');
   let directory: string | undefined;
@@ -178,7 +178,7 @@ async function main(args: string[]) {
     }
     directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
     await chmod(directory, 0o700);
-    const browser = await openBrowser(join(directory, 'profile'));
+    const browser = await openBrowser(join(directory, 'profile'), flags.includes('--debug'));
     let signedIn = false;
     browser.done.then(() => {
       if (!controller.signal.aborted && !signedIn) {

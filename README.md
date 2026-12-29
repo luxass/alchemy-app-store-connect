@@ -168,6 +168,8 @@ Sign in to App Store Connect as above. When prompted, open `https://developer.ap
 
 In another terminal, run the printed export command, then run `node dist/web/cli.js check --developer`. Enter the same email, provider ID and team ID. The command reports counts for each identifier and key list. A zero count means the request succeeded but returned no records. A failed read prints an error for that list and sets a nonzero exit code. The check never creates or changes a resource. To check only App Store Connect team API keys, omit `--developer`.
 
+If portal requests fail, restart with `node dist/web/cli.js login --developer --debug`, export the new socket and rerun the check. The login terminal prints `[apple-web]` lines with the request category, HTTP status, response format and verification header presence. Share only those lines, not the prompts or socket path. Debug mode does not enable writes.
+
 For an optional second check, use `node dist/web/cli.js check --developer --details`. If your team has Services IDs or bundle IDs, the CLI asks for one identifier of each kind. Enter a reverse-DNS identifier or press Enter to skip. The report shows counts for domains, return URLs and capability assignments. It does not print the URLs. The prompts themselves echo what you type, so omit them when sharing terminal output.
 
 Pass `teamId` alongside `account` and `providerId` to `Web.providers()` or `Web.webClient()`. For example, to check access without printing resource names or key IDs:

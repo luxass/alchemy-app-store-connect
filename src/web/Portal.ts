@@ -18,6 +18,8 @@ export interface Portal {
 
 async function send(browser: Browser, input: PortalRequest) {
   const { status, result } = await browser.portal(input);
+  if (status === -1) throw new WebFailure('The Developer tab left developer.apple.com. Return to the Developer account page.');
+  if (status === 401) throw new WebFailure('Apple rejected the Developer portal session (HTTP 401). Restart login --developer --debug to diagnose.');
   if (!status) throw new WebFailure('Missing Developer portal verification headers. Sign in again before making changes.');
   if (status < 200 || status >= 300) throw new WebFailure(`Developer portal request failed (HTTP ${status}). Check the selected team and role.`);
   return result;

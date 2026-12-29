@@ -57,41 +57,62 @@ export interface PortalRequest {
 }
 
 // Keep the portal's request-verification headers in the isolated browser world.
-async function portalRequest({ path, method, format, body, read }: PortalRequest) {
-  if (location.origin !== 'https://developer.apple.com' || !path.startsWith('/services-account/')) return { status: 401 };
+async function portalRequest({ path, method, format, body, read }: PortalRequest, debug: boolean) {
+  if (location.origin !== 'https://developer.apple.com' || !path.startsWith('/services-account/')) return { status: -1 };
   const state = globalThis as typeof globalThis & { csrf?: string; csrfTime?: string };
   const headers = new Headers({
     'X-Requested-With': 'XMLHttpRequest',
-    Accept: format === 'api' ? 'application/vnd.api+json, application/json' : 'application/json',
+    Accept: format === 'form' ? 'application/json, text/javascript, */*; q=0.01' :
+      format === 'api' ? 'application/vnd.api+json, application/json' : 'application/json',
     'Content-Type': format === 'form' ? 'application/x-www-form-urlencoded' :
       format === 'api' ? 'application/vnd.api+json' : 'application/json',
   });
   if (format === 'api' && read) headers.set('X-HTTP-Method-Override', 'GET');
-  if (state.csrf && state.csrfTime) {
+  const teamList = path.endsWith('/listTeams.action');
+  if (!teamList && state.csrf && state.csrfTime) {
     headers.set('csrf', state.csrf);
     headers.set('csrf_ts', state.csrfTime);
   } else if (!read) return { status: 0 };
   const response = await fetch(path, {
     method, headers, body, mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+    referrer: 'https://developer.apple.com/account/resources/identifiers/list',
     cache: 'no-store', signal: AbortSignal.timeout(25_000),
   });
   // A team-list response must not overwrite the headers issued for a specific key or identifier list.
-  if (!path.endsWith('/listTeams.action') || !state.csrf || !state.csrfTime) {
-    state.csrf = response.headers.get('csrf') ?? state.csrf;
-    state.csrfTime = response.headers.get('csrf_ts') ?? state.csrfTime;
+  const token = response.headers.get('csrf');
+  const timestamp = response.headers.get('csrf_ts');
+  if (response.ok && token && timestamp && (!teamList || !state.csrf || !state.csrfTime)) {
+    state.csrf = token;
+    state.csrfTime = timestamp;
   }
   const status = response.status;
-  if (!response.ok || status === 204 || method === 'PATCH') return { status };
+  // Only fixed categories and numeric result codes may leave the tab for diagnostics.
+  const mime = response.headers.get('content-type') ?? '';
+  const diagnostic = debug ? {
+    page: location.pathname?.startsWith('/account/resources/') ? 'resources' :
+      location.pathname?.startsWith('/account') ? 'account' : 'other',
+    sentCsrf: headers.has('csrf'), receivedCsrf: token && timestamp ? 'pair' : token || timestamp ? 'partial' : 'none',
+    response: mime.includes('json') ? 'json' : mime.includes('html') ? 'html' : 'other',
+  } : undefined;
+  if (!response.ok || status === 204 || method === 'PATCH') {
+    let code: number | undefined;
+    if (debug && !response.ok && mime.includes('json')) {
+      const failure = await response.json().catch(() => undefined);
+      const value = failure?.resultCode ?? failure?.errors?.[0]?.code;
+      if ((typeof value === 'string' || typeof value === 'number') && /^-?\d{1,8}$/.test(String(value))) code = Number(value);
+    }
+    return { status, diagnostic, code };
+  }
   const text = await response.text();
   const result = text ? JSON.parse(text) : undefined;
   if (path.includes('/account/auth/key/') && result?.keys) {
     result.keys = result.keys.map(({ keyId, keyName, canRevoke, services }: Record<string, unknown>) =>
       ({ keyId, keyName, canRevoke, services }));
   }
-  return { status, result };
+  return { status, result, diagnostic };
 }
 
-interface BrowserResponse { status: number; result?: unknown }
+interface BrowserResponse { status: number; result?: unknown; diagnostic?: object; code?: number }
 interface BrowserCommands {
   'Target.getTargets': { targetInfos: { type: string; url: string; targetId: string }[] };
   'Target.attachToTarget': { sessionId: string };
@@ -100,7 +121,7 @@ interface BrowserCommands {
   'Runtime.evaluate': { result: { value?: BrowserResponse }; exceptionDetails?: unknown };
 }
 
-export async function openBrowser(profile: string) {
+export async function openBrowser(profile: string, debug = false) {
   // Dedicated temporary profile and inherited pipes only. Never attach to a user's browser.
   const env = Object.fromEntries(['HOME', 'PATH', 'LANG', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
     'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR', 'USER', 'LOGNAME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']
@@ -186,8 +207,23 @@ export async function openBrowser(profile: string) {
       const args = body ? [path, method, body] : [path, method];
       return evaluate(origin, `(${request.toString()})(...${JSON.stringify(args)})`);
     },
-    portal(input: PortalRequest) {
-      return evaluate('https://developer.apple.com', `(${portalRequest.toString()})(${JSON.stringify(input)})`);
+    async portal(input: PortalRequest) {
+      const start = Date.now();
+      const { path, read, format, method } = input;
+      const resource = path.endsWith('/listTeams.action') ? 'teams' : path.includes('/account/auth/key/') ? 'keys' :
+        path.includes('/ios/identifiers/') ? 'appGroups' : path.includes('/cloudContainers') ? 'cloudContainers' :
+        path.includes('/bundleIds/') ? 'detail' : 'bundleIds';
+      let reply: BrowserResponse | undefined;
+      try {
+        reply = await evaluate('https://developer.apple.com', `(${portalRequest.toString()})(${JSON.stringify(input)},${debug})`);
+        return reply;
+      } finally {
+        if (debug) console.error('[apple-web]', JSON.stringify({
+          resource, method, format, read, ms: Date.now() - start,
+          status: reply?.status === -1 ? 'wrong-tab' : reply?.status === 0 ? 'missing-csrf' : reply?.status ?? 'browser-error',
+          ...reply?.diagnostic, code: reply?.code,
+        }));
+      }
     },
     async close() {
       if (browser.exitCode === null && browser.signalCode === null) browser.kill();
