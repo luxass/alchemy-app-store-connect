@@ -131,7 +131,30 @@ If the package is installed in another project, use `pnpm exec apple-web login` 
 4. Enter the bundle ID of an existing app. Look for `Verified read access to the selected app.` No app is created during this check.
 5. To use the session, keep the terminal and browser open. Run the printed `export APPLE_WEB_SOCKET=…` command in a second terminal on the same machine.
 
-The CLI uses a temporary browser profile and a Unix socket in a private directory. It does not import cookies from your usual browser. Other processes running as your user can access this session. Use a trusted machine. Press Ctrl+C in the login terminal to stop the session and remove the temporary profile. If the session expires or the account changes, sign in again. Planning and deployment never prompt for credentials.
+By default, the CLI uses a temporary browser profile and a Unix socket in a private directory. It does not import cookies from your usual browser. Other processes running as your user can access this session. Use a trusted machine. Press Ctrl+C in the login terminal to stop the session and remove the temporary profile. If the session expires or the account changes, sign in again. Planning and deployment never prompt for credentials.
+
+### Run a plan in one terminal
+
+From a project that has the provider installed, put a trusted command after `--`:
+
+```sh
+pnpm exec apple-web login --developer --persist -- pnpm exec alchemy plan --stage prod
+```
+
+The CLI opens Chrome, checks your sign-in and asks you to confirm the provider and team. It runs the command with `APPLE_WEB_SOCKET`, `APPLE_ACCOUNT`, `APPLE_PROVIDER_ID` and `APPLE_TEAM_ID` set for that process. If the account, provider or team conflicts with your environment, the command does not start. Configure the public API key separately if the stack also uses `Apple.providers()`.
+
+The command inherits your terminal and environment. Only run code you trust. Once it exits, the CLI closes the browser, removes the socket and returns the command's exit code. Without `--persist`, the same command uses a temporary profile.
+
+### Reuse a local browser profile
+
+`--persist` lets Chrome keep its own browsing data, including sign-in cookies, under `~/.alchemy-apple-web/profile`. Use it only on a trusted machine. Do not copy this directory to CI, share it, or use this browser window for unrelated browsing. The CLI never exports cookies. Apple can still require a fresh sign-in or two-factor authentication. Each login starts read-only unless you explicitly supply write flags again.
+
+```sh
+pnpm exec apple-web status
+pnpm exec apple-web logout
+```
+
+`status` reports whether a saved profile exists or is locked. It does not check Apple. Use `check --developer` against a running login to verify access. Stop the login before running `logout`. Confirm `LOGOUT` to remove the saved browser data. This does not revoke sessions at Apple or affect your usual browser.
 
 ### Use the web provider
 

@@ -121,14 +121,14 @@ interface BrowserCommands {
   'Runtime.evaluate': { result: { value?: BrowserResponse }; exceptionDetails?: unknown };
 }
 
-export async function openBrowser(profile: string, debug = false) {
-  // Dedicated temporary profile and inherited pipes only. Never attach to a user's browser.
+export async function openBrowser(profile: string, debug = false, persistent = false) {
+  // Dedicated profiles and inherited pipes only. Never attach to a user's browser.
   const env = Object.fromEntries(['HOME', 'PATH', 'LANG', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
     'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'TMPDIR', 'USER', 'LOGNAME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']
     .map(name => [name, process.env[name]]));
   const browser = spawn(executable(), [
     `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
-    '--disable-sync', '--disable-extensions', '--incognito', origin,
+    '--disable-sync', '--disable-extensions', ...(persistent ? [] : ['--incognito']), origin,
   ], { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const input = browser.stdio[3] as Writable;
   const output = browser.stdio[4] as Readable;

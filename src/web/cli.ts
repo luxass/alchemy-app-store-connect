@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -14,8 +15,10 @@ import { createDeveloperKey, revokeDeveloperKey } from './Keys.js';
 import { webOperations } from './Operations.js';
 import { developerPortal, developerTeams, type Portal } from './Portal.js';
 import { webClient, type AppleWebError } from './Session.js';
+import { clearSavedProfile, openSavedProfile, profileStatus } from './Profile.js';
 
-const help = `Usage: apple-web login [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]]
+const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
+       apple-web status | logout
        apple-web check [--developer [--details]]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
@@ -23,10 +26,37 @@ const help = `Usage: apple-web login [--allow-app-creation] [--developer [--debu
 
 Login opens a temporary Chrome or Chromium window. Sign in directly with Apple.
 Check uses the running session and prints counts, not resource names or key IDs.
-Login is read-only by default. Keep this terminal open.
+Login is read-only by default. Keep this terminal open or run a trusted command after --.
+--persist reuses a dedicated local browser profile. Status checks local storage, not Apple.
+Logout removes that profile after login stops. It does not revoke sessions at Apple.
 Key commands require separate confirmation and never download private keys.`;
 
-async function serve(socket: string, account: WebAccount, run: ReturnType<typeof webOperations>, access: string, signal: AbortSignal) {
+async function runWithSession(command: string[], socket: string, account: WebAccount, teamId: string | undefined, signal: AbortSignal) {
+  const env = { ...process.env, APPLE_WEB_SOCKET: socket, APPLE_ACCOUNT: account.account,
+    APPLE_PROVIDER_ID: String(account.providerId), APPLE_TEAM_ID: teamId };
+  // Never silently redirect a project pinned to a different account or team.
+  for (const key of ['APPLE_ACCOUNT', 'APPLE_PROVIDER_ID', 'APPLE_TEAM_ID'] as const) {
+    const expected = process.env[key]?.trim();
+    if (expected && (key === 'APPLE_ACCOUNT' ? expected.toLowerCase() : expected) !== env[key]) {
+      throw new WebFailure(`${key} does not match the confirmed login. Check the selected account and team.`);
+    }
+  }
+  signal.throwIfAborted();
+  const child = spawn(command[0], command.slice(1), { env, stdio: 'inherit', shell: false });
+  const stop = () => { child.kill('SIGTERM'); };
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    const [code] = await once(child, 'close');
+    process.exitCode = code ?? 1;
+  } catch {
+    throw new WebFailure('Could not launch the command. Check the executable and PATH.');
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+async function serve(socket: string, account: WebAccount, run: ReturnType<typeof webOperations>, access: string, signal: AbortSignal,
+  command?: () => Promise<void>) {
   // Serialize preflight and creation so a concurrent plan cannot race a local write.
   let queue = Promise.resolve();
   const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
@@ -59,6 +89,11 @@ async function serve(socket: string, account: WebAccount, run: ReturnType<typeof
   server.listen(socket);
   await once(server, 'listening');
   try {
+    if (command) {
+      console.log(`Session ready (${access}). Running command.`);
+      await command();
+      return;
+    }
     console.log(`Session ready (${access}). In another terminal run:\nexport APPLE_WEB_SOCKET='${socket.replaceAll("'", "'\\''")}'`);
     console.log('Press Ctrl+C or close the browser to end the session.');
     if (!signal.aborted) await once(signal, 'abort');
@@ -144,8 +179,17 @@ async function checkAccess(developer: boolean, details: boolean, ask: (label: st
 }
 
 async function main(args: string[]) {
-  const [command, ...flags] = args;
+  const separator = args.indexOf('--');
+  const [command, ...flags] = separator < 0 ? args : args.slice(0, separator);
+  const child = separator < 0 ? undefined : args.slice(separator + 1);
+  if (child && (command !== 'login' || !child[0])) throw new WebFailure(help);
   if (!command || command === '--help') return console.log(help);
+  if (command === 'status' && !flags.length) {
+    console.log(await profileStatus());
+    console.log('Use apple-web check with a running login to verify Apple access.');
+    return;
+  }
+  const persist = flags.includes('--persist');
   const developerKey = /^(create|revoke)-(apns|sign-in)-key$/.exec(command);
   const developer = flags.includes('--developer') || !!developerKey;
   const permissions = {
@@ -159,11 +203,12 @@ async function main(args: string[]) {
       throw new WebFailure(help);
     }
   } else if (command === 'login') {
-    if (flags.some(flag => !['--developer', '--debug', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
+    if (flags.some(flag => !['--developer', '--debug', '--persist', '--allow-app-creation', '--allow-identifier-creation', '--allow-assignments', '--allow-service-id-domains'].includes(flag)) ||
       (!developer && (flags.includes('--debug') || permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains))) throw new WebFailure(help);
-  } else if (flags.length || (!developerKey && !['create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
+  } else if (flags.length || (!developerKey && !['logout', 'create-team-key', 'revoke-team-key'].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === 'win32') throw new WebFailure('Run apple-web in an interactive macOS or Linux terminal.');
   let directory: string | undefined;
+  let saved: Awaited<ReturnType<typeof openSavedProfile>> | undefined;
   const terminal = createInterface({ input: stdin, output: stdout });
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -173,13 +218,23 @@ async function main(args: string[]) {
   process.once('SIGTERM', stop);
   const ask = async (label: string) => (await terminal.question(label, { signal: controller.signal })).trim();
   try {
+    if (command === 'logout') {
+      if (await ask('Delete the saved local Apple browser profile? Type LOGOUT to confirm: ') !== 'LOGOUT') return;
+      await clearSavedProfile();
+      console.log('No saved local Apple profile remains. This does not revoke sessions at Apple.');
+      return;
+    }
     if (command === 'check') {
       await checkAccess(developer, flags.includes('--details'), ask, controller.signal);
       return;
     }
     directory = await mkdtemp(join(homedir(), '.alchemy-apple-'));
     await chmod(directory, 0o700);
-    const browser = await openBrowser(join(directory, 'profile'), flags.includes('--debug'));
+    if (persist) {
+      saved = await openSavedProfile();
+      console.log('Using a saved Apple browser profile on this machine. Use apple-web logout to remove it later.');
+    }
+    const browser = await openBrowser(saved?.profile ?? join(directory, 'profile'), flags.includes('--debug'), persist);
     let signedIn = false;
     browser.done.then(() => {
       if (!controller.signal.aborted && !signedIn) {
@@ -218,7 +273,14 @@ async function main(args: string[]) {
           console.log(app ? 'Verified read access to the selected app.' : 'No matching app visible to this provider.');
         }
         const access = flags.filter(flag => flag.startsWith('--allow-')).join(' ') || 'read-only';
-        await serve(join(directory, 'session.sock'), account, webOperations(api, portal, permissions), access, controller.signal);
+        const socket = join(directory, 'session.sock');
+        if (child) {
+          // Give the child exclusive use of stdin, including interactive Alchemy prompts.
+          terminal.off('close', stop);
+          terminal.close();
+        }
+        await serve(socket, account, webOperations(api, portal, permissions), access, controller.signal,
+          child ? () => runWithSession(child, socket, account, portal?.teamId, controller.signal) : undefined);
       } else if (command === 'create-team-key') {
         const nickname = await ask('Team key name: ');
         const role = (await ask('Role (e.g. DEVELOPER): ')).toUpperCase();
@@ -243,6 +305,7 @@ async function main(args: string[]) {
     throw error;
   } finally {
     terminal.close();
+    await saved?.release();
     if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 }
