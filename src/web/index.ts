@@ -3,7 +3,7 @@ import { isResolved } from 'alchemy/Diff';
 import * as Output from 'alchemy/Output';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
-import { Effect, Layer } from 'effect';
+import { Config, Effect, Layer } from 'effect';
 import { AppGroup, AppGroupProvider } from './AppGroup.js';
 import { BundleIdAssignment, BundleIdAssignmentProvider } from './BundleIdAssignment.js';
 import { ICloudContainer, ICloudContainerProvider } from './ICloudContainer.js';
@@ -86,7 +86,23 @@ const AppProvider = () => Provider.effect(App, Effect.map(AppleWebApi, client =>
   delete: () => fail('Web.App must be retained. Removing an app is a separate manual operation.'),
 } satisfies Provider.ProviderServiceInput<App>)));
 
-export function providers(options: WebOptions) {
+// The login wrapper supplies these values to its child process. An explicit configuration
+// remains independent of ambient account and team settings.
+const configuredWebClient = Effect.gen(function* () {
+  const account = yield* Config.NonEmptyString('APPLE_ACCOUNT');
+  const providerId = yield* Config.Int('APPLE_PROVIDER_ID');
+  const teamId = yield* Config.String('APPLE_TEAM_ID').pipe(Config.withDefault(''));
+  const socket = yield* Config.NonEmptyString('APPLE_WEB_SOCKET');
+  if (!Number.isSafeInteger(providerId) || providerId <= 0 || (teamId && !/^[A-Z0-9]{10}$/.test(teamId))) {
+    return yield* fail('Check APPLE_PROVIDER_ID and APPLE_TEAM_ID against the confirmed web login.');
+  }
+  return webClient({ account, providerId, teamId: teamId || undefined, socket });
+});
+
+export function providers(options?: WebOptions) {
+  const session = options === undefined
+    ? Layer.effect(AppleWebApi, configuredWebClient).pipe(Layer.orDie)
+    : Layer.succeed(AppleWebApi, webClient(options));
   return Layer.effect(Providers, Provider.collection([
     App, AppGroup, ServiceId, ServiceIdDomains, ICloudContainer, BundleIdAssignment,
   ])).pipe(
@@ -94,6 +110,6 @@ export function providers(options: WebOptions) {
       AppProvider(), AppGroupProvider(), ServiceIdProvider(), ServiceIdDomainsProvider(),
       ICloudContainerProvider(), BundleIdAssignmentProvider(),
     ]),
-    Layer.provideMerge(Layer.succeed(AppleWebApi, webClient(options))),
+    Layer.provideMerge(session),
   );
 }

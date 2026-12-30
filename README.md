@@ -133,6 +133,17 @@ If the package is installed in another project, use `pnpm exec apple-web login` 
 
 By default, the CLI uses a temporary browser profile and a Unix socket in a private directory. It does not import cookies from your usual browser. Other processes running as your user can access this session. Use a trusted machine. Press Ctrl+C in the login terminal to stop the session and remove the temporary profile. If the session expires or the account changes, sign in again. Planning and deployment never prompt for credentials.
 
+### Preview an existing Services ID with Alchemy
+
+From the provider checkout, use an existing Services ID identifier (not the bundle ID or opaque Apple ID):
+
+```sh
+pnpm run build
+node dist/web/cli.js login --developer --persist -- node examples/web-plan.mjs com.example.signin
+```
+
+This runs Alchemy's planner directly with `Web.providers()`. It does not need the Alchemy CLI, an API key or an infrastructure checkout. The example uses a read-only session and in-memory state. Expect `SignIn (Web.ServiceId): adopted`. This is the proposed action, not an actual adoption. Nothing calls apply. A second run starts with empty state and should propose adoption again.
+
 ### Run a plan in one terminal
 
 From a project that has the provider installed, put a trusted command after `--`:
@@ -158,7 +169,7 @@ pnpm exec apple-web logout
 
 ### Use the web provider
 
-Register `Web.providers({ account, providerId })` with your stack. Use the email and numeric provider ID from the login window. For a read-only reference, use `Web.App.lookup({ bundleId })`. You can also read an app directly without an Alchemy stack:
+Use `Web.providers()` inside `apple-web login -- …` to load the confirmed session from the environment. Alternatively, register `Web.providers({ account, providerId })` with your stack. Use the email and numeric provider ID from the login window. For a read-only reference, use `Web.App.lookup({ bundleId })`. You can also read an app directly without an Alchemy stack:
 
 ```ts
 import { Effect } from 'effect';
