@@ -1,6 +1,14 @@
 # @luxass/alchemy-app-store-connect
 
-Use Node.js 24 or later. The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
+**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. The optional web provider is experimental.
+
+```sh
+pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2.1
+```
+
+The Alchemy CLI also requires a compatible platform runtime. The standalone web preview below runs the planner directly from the repository checkout.
+
+The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
 
 ## Alchemy provider
 
@@ -283,6 +291,23 @@ Apple replaces the capability configuration. The provider checks its revision be
 These commands require a separate login and confirmation. Download new keys directly from the Developer portal. If a write cannot be confirmed, inspect the portal before retrying.
 
 `apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
+
+## Release checks
+
+Use the pinned pnpm version. Run these commands from a clean checkout before publishing:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm test
+pnpm pack
+```
+
+Inspect the tarball before publishing. It should contain the manifest, README, MIT license, compiled JavaScript and type declarations, including the `apple-web` executable. Do not include an Apple specification archive, session, local state or credentials. The shared release workflow stages prereleases under `next`, not `latest`.
+
+Run the manual `Release` workflow from `main` only after CI passes. The shared workflow requires a public repository, an npm trusted publisher for `release.yaml`, and the `npm-registry` and `release-approval` environments. Check the staged version and provenance before approving publication. The workflow verifies the published package before creating a tag and GitHub release.
+
+The MIT license covers this project's code. Apple's specification and services remain subject to Apple's terms.
 
 ## Update the API
 
