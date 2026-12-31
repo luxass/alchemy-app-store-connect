@@ -1,12 +1,49 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { join } from 'node:path';
 
-const raw = readFileSync(process.argv[2] ?? 'openapi.oas.json');
+const archive = 'https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip';
+
+async function downloadSpec() {
+  const directory = mkdtempSync('.apple-spec-');
+  try {
+    const zip = join(directory, 'spec.zip');
+    const response = await fetch(archive, { redirect: 'error', signal: AbortSignal.timeout(60_000) });
+    if (!response.ok || !response.body) throw new Error('Apple OpenAPI download failed: HTTP ' + response.status);
+    await pipeline(response.body, async function* (chunks) {
+      let size = 0;
+      for await (const chunk of chunks) {
+        size += chunk.length;
+        if (size > 16 * 1024 * 1024) throw new Error('Apple OpenAPI archive exceeds 16 MiB');
+        yield chunk;
+      }
+    }, createWriteStream(zip, { flags: 'wx' }));
+    // Extract only the JSON to stdout, never paths from the archive.
+    return execFileSync('unzip', ['-p', zip, 'openapi.oas.json'], { maxBuffer: 32 * 1024 * 1024 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const [source, ...extra] = process.argv.slice(2);
+assert(!extra.length && (!source?.startsWith('-') || source === '--update'), 'Usage: node scripts/generate.mjs [file | --update]');
+const update = source === '--update';
+const raw = source && !update ? readFileSync(source) : await downloadSpec();
 const checksum = 'ba2ab338aa3ecb68948aefa5514d56d22df933422b9d8b5b25f17569e0d3e259';
-assert.equal(createHash('sha256').update(raw).digest('hex'), checksum, 'Review the new Apple specification before updating the checksum');
+const digest = createHash('sha256').update(raw).digest('hex');
+if (!update) assert.equal(digest, checksum, 'Run pnpm generate:update and review the new Apple specification before updating the checksum');
 const spec = JSON.parse(raw);
 assert.equal(spec.openapi, '3.0.1');
+if (update) {
+  // Stage a candidate for review without changing the pin or the generated client.
+  writeFileSync('openapi.oas.json', raw);
+  console.log('Downloaded App Store Connect', spec.info.version, 'to openapi.oas.json');
+  console.log('SHA-256:', digest, digest === checksum ? '(matches pin)' : '(review before updating the pin)');
+  process.exit(0);
+}
 const { schemas } = spec.components;
 
 // Apple returns these values on reads. Keep the shared input and filter types intact.
