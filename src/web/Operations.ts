@@ -1,3 +1,4 @@
+import type { AppTransferStatus } from "./AppTransfer.js";
 import {
   assignments,
   type AssignmentLookup,
@@ -20,6 +21,7 @@ import type { Portal } from "./Portal.js";
 // The socket carries named operations, never arbitrary portal URLs, headers or key actions.
 export type WebRequest =
   | AppRequest
+  | { operation: "getAppTransferStatus"; appId: string }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
@@ -32,6 +34,7 @@ export type WebRequest =
 
 export type WebResult =
   | AppRecord
+  | AppTransferStatus
   | DomainRecord
   | BundleRecord[]
   | IdentifierRecord[]
@@ -58,6 +61,8 @@ export function webOperations(
   const links = portal && assignments(portal);
   return async (request: WebRequest, teamId?: string): Promise<WebResult> => {
     switch (request.operation) {
+      case "getAppTransferStatus":
+        return api.transferStatus(request.appId);
       case "find":
       case "get":
       case "create":

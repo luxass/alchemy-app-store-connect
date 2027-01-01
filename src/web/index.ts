@@ -15,6 +15,7 @@ import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.j
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./Session.js";
 
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
+export type { AppTransferStatus } from "./AppTransfer.js";
 export type { AppProps, AppRecord, WebAccount } from "./Iris.js";
 export type {
   BundleRecord,
@@ -38,6 +39,15 @@ function lookupKey(kind: KeyKind) {
       ),
     );
 }
+
+export const AppTransfer = {
+  lookup: ({ appId }: { appId: string | Output.Output<string> }) =>
+    Output.asOutput(appId).pipe(
+      Output.mapEffect((id: string) =>
+        AppleWebApi.use((client) => client.getAppTransferStatus(id)).pipe(Effect.orDie),
+      ),
+    ),
+};
 
 export const BundleId = {
   lookup: ({

@@ -1,3 +1,4 @@
+import { appTransferStatus } from "./AppTransfer.js";
 import type { Browser } from "./Browser.js";
 
 export interface WebAccount {
@@ -164,6 +165,9 @@ export function iris(browser: Browser, account: WebAccount) {
     async getKeyPage(this: void, path: string) {
       if (!path.startsWith("apiKeys?")) throw new WebFailure("Expected a key collection.");
       return call(path);
+    },
+    transferStatus(appId: string) {
+      return appTransferStatus(appId, call);
     },
     async app(request: AppRequest, allowCreation: boolean) {
       switch (request.operation) {
