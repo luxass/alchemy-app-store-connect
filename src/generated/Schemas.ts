@@ -1,4 +1,4 @@
-// Generated from App Store Connect 4.6.1 by scripts/generate.mjs. Do not edit.
+// Generated from App Store Connect 4.6.1 by scripts/codegen/generate.ts. Do not edit.
 export interface Schemas {
   "AccessibilityDeclaration": { "type": ("accessibilityDeclarations"); "id": string; "attributes"?: { "deviceFamily"?: Schemas["DeviceFamily"]; "state"?: ("DRAFT" | "PUBLISHED" | "REPLACED"); "supportsAudioDescriptions"?: boolean; "supportsCaptions"?: boolean; "supportsDarkInterface"?: boolean; "supportsDifferentiateWithoutColorAlone"?: boolean; "supportsLargerText"?: boolean; "supportsReducedMotion"?: boolean; "supportsSufficientContrast"?: boolean; "supportsVoiceControl"?: boolean; "supportsVoiceover"?: boolean; }; "links"?: Schemas["ResourceLinks"]; };
   "AccessibilityDeclarationsResponse": { "data": Array<Schemas["AccessibilityDeclaration"]>; "links": Schemas["PagedDocumentLinks"]; "meta"?: Schemas["PagingInformation"]; };
