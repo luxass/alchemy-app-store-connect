@@ -9,6 +9,7 @@ import { AppGroup, AppGroupProvider } from "./AppGroup.js";
 import { BundleIdAssignment, BundleIdAssignmentProvider } from "./BundleIdAssignment.js";
 import { ICloudContainer, ICloudContainerProvider } from "./ICloudContainer.js";
 import type { AppProps, AppRecord } from "./Iris.js";
+import { Key, KeyProvider } from "./Key.js";
 import type { KeyKind } from "./Keys.js";
 import { ServiceId, ServiceIdProvider } from "./ServiceId.js";
 import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.js";
@@ -22,6 +23,8 @@ export type {
   IdentifierProps,
   IdentifierRecord,
 } from "./Identifiers.js";
+export { Key, type KeyAttributes } from "./Key.js";
+export type { KeyProps } from "./KeyManagement.js";
 export type { KeyKind, KeyRecord } from "./Keys.js";
 export type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
 export type { DomainProps, DomainRecord } from "./DomainGraph.js";
@@ -158,6 +161,7 @@ export function providers(options?: WebOptions) {
     Provider.collection([
       App,
       AppGroup,
+      Key,
       ServiceId,
       ServiceIdDomains,
       ICloudContainer,
@@ -167,6 +171,7 @@ export function providers(options?: WebOptions) {
     Layer.provide([
       AppProvider(),
       AppGroupProvider(),
+      KeyProvider(),
       ServiceIdProvider(),
       ServiceIdDomainsProvider(),
       ICloudContainerProvider(),

@@ -13,6 +13,7 @@ import type {
   IdentifierRecord,
 } from "./Identifiers.js";
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from "./Iris.js";
+import type { KeyProps } from "./KeyManagement.js";
 import type { KeyKind, KeyRecord } from "./Keys.js";
 import type { WebRequest, WebResult } from "./Operations.js";
 
@@ -106,6 +107,15 @@ export function webClient(options: WebOptions) {
   const listKeys = (kind: KeyKind) => run<KeyRecord[]>({ operation: "listKeys", kind });
   return {
     teamId: options.teamId,
+    providerId: options.providerId,
+    findManagedKey: (props: KeyProps) =>
+      run<{ keyId: string | null }>({ operation: "findManagedKey", props }).pipe(
+        Effect.map(({ keyId }) => keyId),
+      ),
+    createKey: (props: KeyProps) =>
+      run<{ keyId: string }>({ operation: "createKey", props }).pipe(
+        Effect.map(({ keyId }) => keyId),
+      ),
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: "find", bundleId }),
     getApp: (id: string) => run<AppRecord>({ operation: "get", id }),
     createApp: (props: AppProps) => run<AppRecord>({ operation: "create", props }),

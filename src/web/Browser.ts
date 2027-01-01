@@ -31,14 +31,19 @@ type KeyMetadata = { type: string; id: string; attributes?: Record<string, unkno
 // to login are rejected. No cookie, password or verification code crosses the pipe.
 async function request(path: string, method: string, body?: object) {
   if (location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
-  const keys = path.startsWith("/iris/v1/apiKeys");
+  const individual = path.startsWith("/iris/v2/apiKeys");
+  const keys = individual || path.startsWith("/iris/v1/apiKeys");
   const response = await fetch(path, {
     method,
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrer: keys ? "https://appstoreconnect.apple.com/access/integrations/api" : undefined,
+    referrer: individual
+      ? "https://appstoreconnect.apple.com/access/integrations/api/individual-keys"
+      : keys
+        ? "https://appstoreconnect.apple.com/access/integrations/api"
+        : undefined,
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
@@ -50,7 +55,7 @@ async function request(path: string, method: string, body?: object) {
   });
   const status = response.status;
   if (!response.ok || status === 204) return { status };
-  if (method === "PATCH") return { status };
+  if (method === "PATCH" || (individual && method === "POST")) return { status };
   const result = (await response.json()) as {
     user?: { emailAddress?: string };
     provider?: { providerId?: string | number };
@@ -65,7 +70,22 @@ async function request(path: string, method: string, body?: object) {
     };
   }
   if (keys) {
+    // Only the dedicated one-shot request can retrieve a private key. Lists stay metadata-only.
+    if (
+      method === "GET" &&
+      /^\/iris\/v1\/apiKeys\/[A-Z0-9]+\?fields%5BapiKeys%5D=privateKey$/.test(path) &&
+      !Array.isArray(result.data)
+    ) {
+      const { id, type, attributes } = result.data;
+      return { status, result: { id, type, encoded: attributes?.privateKey } };
+    }
     const metadata = ({ type, id, attributes = {} }: KeyMetadata) => {
+      if (individual)
+        return {
+          type,
+          id,
+          attributes: { isActive: attributes.isActive, publicKey: attributes.publicKey },
+        };
       const { nickname, isActive, keyType, roles, canDownload, allAppsVisible, lastUsed } =
         attributes;
       return {
@@ -82,8 +102,8 @@ async function request(path: string, method: string, body?: object) {
 
 export interface PortalRequest {
   path: string;
-  method: "POST" | "PATCH";
-  format: "form" | "json" | "api";
+  method: "POST" | "PATCH" | "GET";
+  format: "form" | "json" | "api" | "p8";
   body: string;
   read: boolean;
 }
@@ -108,6 +128,10 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
           ? "application/vnd.api+json"
           : "application/json",
   });
+  if (format === "p8") {
+    headers.delete("Content-Type");
+    headers.set("Accept", "application/json, text/plain, */*");
+  }
   if (format === "api" && read) headers.set("X-HTTP-Method-Override", "GET");
   const teamList = path.endsWith("/listTeams.action");
   if (!teamList && state.csrf && state.csrfTime) {
@@ -117,7 +141,7 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
   const response = await fetch(path, {
     method,
     headers,
-    body,
+    body: method === "GET" ? undefined : body,
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
@@ -163,13 +187,15 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
     return { status, diagnostic, code };
   }
   const text = await response.text();
+  if (format === "p8") return { status, result: text };
   const result = text ? JSON.parse(text) : undefined;
   if (path.includes("/account/auth/key/") && result?.keys) {
     result.keys = result.keys.map(
-      ({ keyId, keyName, canRevoke, services }: Record<string, unknown>) => ({
+      ({ keyId, keyName, canRevoke, canDownload, services }: Record<string, unknown>) => ({
         keyId,
         keyName,
         canRevoke,
+        canDownload,
         services,
       }),
     );

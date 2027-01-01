@@ -14,15 +14,17 @@ import {
   type IdentifierRecord,
 } from "./Identifiers.js";
 import { WebFailure, type AppRecord, type AppRequest, type iris } from "./Iris.js";
+import { keyManagement, type KeyApproval, type KeyProps } from "./KeyManagement.js";
 import { listKeys, type KeyKind, type KeyRecord } from "./Keys.js";
 import type { Portal } from "./Portal.js";
 
-// The socket carries named operations, never arbitrary portal URLs, headers or key actions.
+// No arbitrary portal URLs, key downloads, private material or revocations cross the socket.
 export type WebRequest =
   | AppRequest
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
+  | { operation: "findManagedKey" | "createKey"; props: KeyProps }
   | { operation: "listKeys"; kind: KeyKind }
   | { operation: "listIdentifiers"; kind: IdentifierKind }
   | { operation: "createIdentifier"; kind: IdentifierKind; props: IdentifierProps }
@@ -40,6 +42,7 @@ export type WebResult =
   | AssignmentProps[]
   | AssignmentSummary[]
   | boolean
+  | { keyId: string | null }
   | undefined;
 
 export interface Permissions {
@@ -53,11 +56,29 @@ export function webOperations(
   api: ReturnType<typeof iris>,
   portal: Portal | undefined,
   permissions: Permissions,
+  approveKey?: KeyApproval,
 ) {
+  const keys = keyManagement(api, portal, approveKey);
   const registry = portal && identifiers(portal);
   const links = portal && assignments(portal);
-  return async (request: WebRequest, teamId?: string): Promise<WebResult> => {
+  return async (request: WebRequest, teamId?: string, signal?: AbortSignal): Promise<WebResult> => {
     switch (request.operation) {
+      case "findManagedKey":
+      case "createKey": {
+        const { props } = request;
+        if (
+          (props.kind === "apnsKey" || props.kind === "signInKey") &&
+          (!portal || teamId !== portal.teamId)
+        )
+          throw new WebFailure("Confirm the Developer team with --developer before managing keys.");
+        const keyId =
+          request.operation === "findManagedKey"
+            ? await keys.find(props)
+            : await keys.create(props, signal);
+        if (keyId !== null && !/^[a-zA-Z0-9]{1,32}$/u.test(keyId))
+          throw new WebFailure("Invalid Apple key ID.");
+        return { keyId };
+      }
       case "find":
       case "get":
       case "create":

@@ -14,6 +14,7 @@ export interface Portal {
   readonly teamId: string;
   legacy(path: string, fields: Record<string, string>): Promise<unknown>;
   legacyJson(path: string, body: object): Promise<unknown>;
+  downloadKey(id: string): Promise<unknown>;
   serviceDetail(serviceId: string): Promise<unknown>;
   request(path: string, method?: "GET" | "POST" | "PATCH", body?: object): Promise<unknown>;
 }
@@ -123,6 +124,18 @@ export function developerPortal(
         method: "POST",
         read: false,
         body: JSON.stringify({ ...body, teamId }),
+      });
+    },
+    downloadKey(id) {
+      if (!/^[A-Za-z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid developer key ID.");
+      const query = new URLSearchParams({ teamId, keyId: id });
+      // A GET consumes the download, so use the same permission and replay guard as a write.
+      return run({
+        path: legacyBase + "/account/auth/key/download?" + query.toString(),
+        method: "GET",
+        format: "p8",
+        body: "",
+        read: false,
       });
     },
     serviceDetail(serviceId) {

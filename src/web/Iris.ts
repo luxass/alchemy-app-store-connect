@@ -27,6 +27,17 @@ export interface AppRecord {
 
 export class WebFailure extends Error {}
 
+export const teamRoles = [
+  "ADMIN",
+  "APP_MANAGER",
+  "DEVELOPER",
+  "FINANCE",
+  "MARKETING",
+  "SALES",
+  "CUSTOMER_SUPPORT",
+] as const;
+export type TeamKeyRole = (typeof teamRoles)[number];
+
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new WebFailure("Expected an Apple web record.");
@@ -123,12 +134,12 @@ export type AppRequest =
   | { operation: "get"; id: string }
   | { operation: "create"; props: AppProps };
 
-// Only these operations can cross the local socket. Paths and request bodies are built here.
+// Internal browser operations. Only named metadata and confirmed creation requests reach the socket.
 export function iris(browser: Browser, account: WebAccount) {
   const attempted = new Set<string>();
-  async function call(path: string, method = "GET", body?: object) {
+  async function call(path: string, method = "GET", body?: object, version: "v1" | "v2" = "v1") {
     checkAccount(account, await currentAccount(browser));
-    const { status, result } = await browser.call("/iris/v1/" + path, method, body);
+    const { status, result } = await browser.call(`/iris/${version}/${path}`, method, body);
     if (status === 401 || status === 403)
       throw new WebFailure("Apple denied access. Check the session and role.");
     if (status < 200 || status >= 300)
@@ -202,21 +213,76 @@ export function iris(browser: Browser, account: WebAccount) {
           throw new WebFailure("Unsupported app operation.");
       }
     },
-    // Key actions are interactive only. Never return private key material to the caller.
-    async createTeamKey(nickname: string, role: string) {
+    // The browser session owns all one-shot operations. Never expose these through generic requests.
+    async downloadTeamKey(id: string) {
+      if (!/^[A-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid team key ID.");
+      const metadata = object(object(await call("apiKeys/" + id)).data);
+      const attrs = object(metadata.attributes);
       if (
-        ![
-          "ADMIN",
-          "APP_MANAGER",
-          "DEVELOPER",
-          "FINANCE",
-          "MARKETING",
-          "SALES",
-          "CUSTOMER_SUPPORT",
-        ].includes(role)
-      ) {
-        throw new WebFailure("Unsupported team API key role.");
-      }
+        metadata.type !== "apiKeys" ||
+        metadata.id !== id ||
+        attrs.isActive !== true ||
+        attrs.keyType !== "PUBLIC_API" ||
+        attrs.canDownload !== true
+      )
+        throw new WebFailure("Expected an active, downloadable public team key.");
+      if (attempted.has(id)) throw new WebFailure("Key download already attempted.");
+      attempted.add(id);
+      const key = object(await call("apiKeys/" + id + "?fields%5BapiKeys%5D=privateKey"));
+      if (key.id !== id || (key.type !== undefined && key.type !== "apiKeys"))
+        throw new WebFailure("Team key identity changed.");
+      return Buffer.from(field(key.encoded), "base64").toString("utf8");
+    },
+    async individualKeys(userId: string) {
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(userId))
+        throw new WebFailure("Expected an App Store Connect user UUID.");
+      const user = object(object(await call("users/" + userId)).data);
+      if (
+        user.type !== "users" ||
+        user.id !== userId ||
+        field(object(user.attributes).username).trim().toLowerCase() !== account.account
+      )
+        throw new WebFailure("User UUID does not match the confirmed Apple account.");
+      const query = new URLSearchParams({
+        include: "createdByActor,revokedByActor",
+        "filter[createdByActor]": "USER:" + userId,
+      });
+      const { data, links, meta } = object(
+        await call("apiKeys?" + query.toString(), "GET", undefined, "v2"),
+      );
+      const paging = meta && object(meta).paging;
+      if (
+        !Array.isArray(data) ||
+        (links && object(links).next) ||
+        (paging &&
+          (object(paging).nextCursor ||
+            (object(paging).total !== undefined && object(paging).total !== data.length)))
+      )
+        throw new WebFailure(
+          "Incomplete individual key list. Check the user in App Store Connect.",
+        );
+      return data.map((item: unknown) => {
+        const { id, type, attributes } = object(item);
+        const { isActive, publicKey } = object(attributes);
+        if (
+          type !== "apiKeys" ||
+          !/^[A-Z0-9]{1,32}$/.test(field(id)) ||
+          typeof isActive !== "boolean" ||
+          (publicKey != null && typeof publicKey !== "string")
+        )
+          throw new WebFailure("Invalid individual key metadata.");
+        return { id: field(id), isActive, publicKey: publicKey?.trim() };
+      });
+    },
+    async reserveIndividualKey() {
+      await call("apiKeys", "POST", { data: { type: "apiKeys" } }, "v2");
+    },
+    async updateIndividualKey(id: string, attributes: { publicKey: string } | { isActive: false }) {
+      if (!/^[A-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid individual key ID.");
+      await call("apiKeys/" + id, "PATCH", { data: { type: "apiKeys", id, attributes } }, "v2");
+    },
+    async createTeamKey(nickname: string, role: TeamKeyRole) {
+      if (!teamRoles.includes(role)) throw new WebFailure("Unsupported team API key role.");
       const created = object(
         object(
           await call("apiKeys", "POST", {

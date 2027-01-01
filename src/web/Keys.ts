@@ -9,6 +9,7 @@ export interface KeyRecord {
   kind: KeyKind;
   serviceIds?: string[];
   canRevoke?: boolean;
+  canDownload?: boolean;
   roles?: string[];
   isActive?: boolean;
   keyType?: string;
@@ -109,11 +110,13 @@ async function developerKeys(kind: keyof typeof services, portal: Portal): Promi
     const serviceIds = keyServices(key).map((service) => text(service.id));
     if (!serviceIds.includes(services[kind])) continue;
     const canRevoke = key.canRevoke ?? summary.canRevoke;
+    const canDownload = key.canDownload ?? summary.canDownload;
     result.push({
       id,
       name: text(key.keyName ?? summary.keyName),
       kind,
       serviceIds,
+      ...(typeof canDownload === "boolean" && { canDownload }),
       ...(typeof canRevoke === "boolean" && { canRevoke }),
     });
   }
@@ -168,7 +171,8 @@ async function teamKeys(irisGet: (path: string) => Promise<unknown>): Promise<Ke
     for (const item of data) {
       const { id, type, attributes } = record(item);
       if (type !== "apiKeys") throw new WebFailure("Unexpected team key resource type.");
-      const { nickname, isActive, roles, keyType, allAppsVisible } = record(attributes);
+      const { nickname, isActive, roles, keyType, allAppsVisible, canDownload } =
+        record(attributes);
       if (typeof isActive !== "boolean" || (roles != null && !Array.isArray(roles))) {
         throw new WebFailure("Invalid team API key metadata.");
       }
@@ -179,6 +183,7 @@ async function teamKeys(irisGet: (path: string) => Promise<unknown>): Promise<Ke
         isActive,
         ...(Array.isArray(roles) && { roles: roles.map(text) }),
         ...(keyType != null && { keyType: text(keyType) }),
+        ...(typeof canDownload === "boolean" && { canDownload }),
         ...(typeof allAppsVisible === "boolean" && { allAppsVisible }),
       });
     }
@@ -217,12 +222,34 @@ export async function listKeys(
   return developerKeys(kind, portal);
 }
 
-// Only the interactive CLI imports these mutations. No operation here downloads a private key.
+// Key mutations are confined to the confirmed login process.
 function developerService(portal: Portal, kind: keyof typeof services) {
   if (!portal.teamId) throw new WebFailure("Select a Developer Portal team first.");
   if (kind !== "apnsKey" && kind !== "signInKey")
     throw new WebFailure("Unsupported developer key kind.");
   return services[kind];
+}
+
+export async function developerKeyDetail(portal: Portal, kind: keyof typeof services, id: string) {
+  const serviceId = developerService(portal, kind);
+  const key = await keyDetail(portal, keyId(id));
+  const targets = keyServices(key);
+  const service = targets[0];
+  if (targets.length !== 1 || !service || service.id !== serviceId)
+    throw new WebFailure("Expected a key dedicated to the selected service.");
+  return { key, service };
+}
+
+export async function downloadDeveloperKey(
+  portal: Portal,
+  kind: keyof typeof services,
+  id: string,
+) {
+  await keySummaries(portal);
+  const { key } = await developerKeyDetail(portal, kind, id);
+  if (key.canDownload !== true)
+    throw new WebFailure("This developer key is not available for download.");
+  return text(await portal.downloadKey(id));
 }
 
 export async function createDeveloperKey(

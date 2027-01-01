@@ -310,17 +310,59 @@ Use nonempty lists. Each return URL must use HTTPS and match a listed host exact
 
 Apple replaces the capability configuration. The provider checks its revision before writing and verifies the result. Do not edit the same Services ID concurrently. If verification fails, inspect the portal before retrying. Removing the resource from the stack retains the configuration.
 
-### Key metadata and interactive commands
+### Signing keys
 
-`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys('apiKey')`, `client.listKeys('apnsKey')` or `client.listKeys('signInKey')`. Only the last two require a Developer Program team. The CLI never serves key mutations over the socket.
+Use `Web.Key` to declare a signing key. Alchemy tracks its ID, kind, provider and, for Developer portal keys, team. A plan, lookup or adoption reads metadata only. The private key never enters the stack, its outputs or the session socket.
 
-- `apple-web create-apns-key` creates a team-wide key for sandbox and production.
-- `apple-web create-sign-in-key` requires the primary app’s opaque bundle resource ID.
-- `apple-web revoke-apns-key` and `apple-web revoke-sign-in-key` refuse keys shared with another service.
+```ts
+import * as Web from "@luxass/alchemy-app-store-connect/web";
+import * as Alchemy from "alchemy";
+import { Effect } from "effect";
 
-These commands require a separate login and confirmation. Download new keys directly from the Developer portal. If a write cannot be confirmed, inspect the portal before retrying.
+export default Alchemy.Stack(
+  "AppleKeys",
+  { providers: Web.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const push = yield* Web.Key("Push", { kind: "apnsKey", name: "Example Push" });
+    return { keyId: push.id };
+  }),
+);
+```
 
-`apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
+| Kind               | Other inputs       | Access                                              |
+| ------------------ | ------------------ | --------------------------------------------------- |
+| `apnsKey`          | `name`             | Team-wide APNs, sandbox and production              |
+| `signInKey`        | `name`, `bundleId` | One primary app. Use its opaque bundle resource ID. |
+| `apiKey`           | `name`, `role`     | Team API key with the selected role on **all apps** |
+| `individualApiKey` | `userId`           | Your own App Store Connect user UUID                |
+
+Start with a read-only plan. Use a unique name. For an existing match, review the scope and use explicit adoption. Adoption does not prove that you have the private file.
+
+For creation, use **two terminals**. In the first, prepare a private directory outside the repository and open a fresh login. Omit `--developer` for API keys if you do not need the Developer portal.
+
+```sh
+mkdir -m 700 "$HOME/AppleKeys"
+pnpm exec apple-web login --developer --allow-key-creation
+```
+
+In the second terminal, run the printed socket export. Set `APPLE_ACCOUNT`, `APPLE_PROVIDER_ID` and, for Developer portal keys, `APPLE_TEAM_ID` to the confirmed values. Run `pnpm exec alchemy deploy --stage dev` with the same stage and state as your plan. For each creation, enter the absolute directory path in the first terminal, check the permissions shown and type `CREATE`. Key creation cannot be combined with saved profiles, child commands or other write flags.
+
+Apple allows one download for team, APNs and Sign in with Apple keys. The login process saves `AuthKey_<ID>.p8`. Individual keys are generated locally and saved as `ApiKey_<ID>.p8` before registering the public key. Files use mode `0600` and existing files are never overwritten. Back up the file securely. If a request fails, inspect the directory and Apple's key list before retrying. Apple may already have created the key. If the directory contains a `.p8.pending` file, keep it private for recovery. It may contain an incomplete or invalid response. Do not use it as a verified key.
+
+Changing a key's scope or replacing a missing key requires manual review. Removing it from the stack retains it. Revoke a key only after migrating its consumers.
+
+#### Key metadata and interactive commands
+
+`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys("apiKey")`, `client.listKeys("apnsKey")` or `client.listKeys("signInKey")`. Use `Web.Key.lookup({ kind: "individualApiKey", userId })` for your individual key.
+
+Each command opens a separate login and requires confirmation. Creation includes saving the private file. Only use a download command if Apple still offers the file. The session socket never offers standalone downloads or revocation.
+
+| Key                | Create                            | Download once                    | Revoke permanently                |
+| ------------------ | --------------------------------- | -------------------------------- | --------------------------------- |
+| Team               | `apple-web create-team-key`       | `apple-web download-team-key`    | `apple-web revoke-team-key`       |
+| Individual         | `apple-web create-individual-key` | Not available                    | `apple-web revoke-individual-key` |
+| APNs               | `apple-web create-apns-key`       | `apple-web download-apns-key`    | `apple-web revoke-apns-key`       |
+| Sign in with Apple | `apple-web create-sign-in-key`    | `apple-web download-sign-in-key` | `apple-web revoke-sign-in-key`    |
 
 ## Release checks
 
