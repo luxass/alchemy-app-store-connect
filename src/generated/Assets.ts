@@ -1,4 +1,4 @@
-// Generated from App Store Connect 4.6.1 by scripts/generate.mjs. Do not edit.
+// Generated from App Store Connect 4.6.1 by scripts/codegen/generate.ts. Do not edit.
 import type { RequestFor } from "../client.js";
 
 export interface AssetFile {

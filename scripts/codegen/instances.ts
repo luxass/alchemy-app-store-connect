@@ -1,8 +1,40 @@
 import assert from "node:assert/strict";
 
+import {
+  discriminator,
+  field,
+  operationsOf,
+  ref,
+  type Schema,
+  type Specification,
+  type Parameter,
+} from "./openapi.ts";
+interface Endpoint {
+  id: string;
+  name?: string;
+  parameters: Parameter[];
+  request?: Schema;
+}
+interface Instance {
+  name: string;
+  type: string;
+  family: string;
+  get?: Endpoint;
+  list?: Endpoint;
+  remove?: Endpoint;
+  keys?: string[];
+  parent?: string;
+  parentType?: string;
+  scope?: string;
+  fields: string[];
+  writable: string[];
+  projection?: string[];
+  included: boolean;
+}
+
 // Creation requires a reviewed identity and a way to find it before writing.
 // A related collection scopes the identity to the create request's parent.
-const identities = {
+const identities: Record<string, string[]> = {
   AccessibilityDeclaration: ["deviceFamily"],
   AndroidToIosAppMappingDetail: ["packageName"],
   AppCustomProductPage: ["name"],
@@ -26,7 +58,7 @@ const identities = {
 
 // Only adopt and edit these records. Provisioning, publishing, revocation,
 // financial changes and write-only fields stay explicit operations.
-const editable = {
+const editable: Record<string, string[]> = {
   AppAssetLibraryImage: ["referenceName"],
   AppAssetLibraryVideo: ["referenceName", "previewFrameTimeCode"],
   AppClipAdvancedExperience: ["action", "defaultLanguage", "isPoweredBy", "businessCategory"],
@@ -81,7 +113,7 @@ const editable = {
 };
 
 // Apple exposes these records only through their parent or collection.
-const indirect = {
+const indirect: Record<string, string[]> = {
   ageRatingDeclarations: ["appInfos_ageRatingDeclaration_getToOneRelated", "appInfoId"],
   betaRecruitmentCriteria: ["betaGroups_betaRecruitmentCriteria_getToOneRelated", "betaGroupId"],
   marketplaceSearchDetails: ["apps_marketplaceSearchDetail_getToOneRelated", "appId"],
@@ -91,7 +123,7 @@ const indirect = {
 
 // Never copy signed upload operations, delivery URLs or demo credentials into state.
 // These resources expose their managed metadata plus a few safe display fields.
-const projectAttributes = {
+const projectAttributes: Record<string, string[]> = {
   AppAssetLibraryImage: ["fileName", "fileSize", "category", "state"],
   AppAssetLibraryVideo: ["fileName", "fileSize", "category", "state"],
   AppEventVideoClip: ["fileName", "fileSize", "appEventAssetType"],
@@ -100,49 +132,47 @@ const projectAttributes = {
   BetaAppReviewDetail: [],
 };
 
-const omitOnCreate = {
+const omitOnCreate: Record<string, string[]> = {
   Subscription: ["familySharable"],
   InAppPurchaseV2: ["familySharable"],
 };
 
-const ref = (schema) => schema.$ref.split("/").at(-1);
-const quoted = (fields) => fields.map((field) => `'${field}'`).join(", ");
-const fieldsOf = (data) => data.properties.attributes?.properties ?? {};
+const quoted = (fields: string[]) => fields.map((field) => `'${field}'`).join(", ");
+const fieldsOf = (data?: Schema) => data?.properties?.attributes?.properties ?? {};
 
 // Library assets use one response variant per processing state. Every variant
 // must expose the same managed fields, not just the completed asset.
-function observableFields(schemas, name) {
-  const attributes = schemas[name].properties.attributes;
+function observableFields(schemas: Record<string, Schema>, name: string) {
+  const attributes = schemas[name]?.properties?.attributes;
   if (!attributes?.oneOf) return fieldsOf(schemas[name]);
   const common = name + "CommonAttributes";
   for (const variant of attributes.oneOf) {
     assert(
       ref(variant) === common ||
-        schemas[ref(variant)].allOf?.some((part) => part.$ref && ref(part) === common),
+        schemas[ref(variant)]?.allOf?.some((part) => part.$ref && ref(part) === common),
       "Missing common attributes for " + name,
     );
   }
-  return schemas[common].properties;
+  return schemas[common]?.properties ?? {};
 }
 
-export function instances(spec) {
+export function instances(spec: Specification) {
   const schemas = spec.components.schemas;
-  const ops = new Map();
+  const ops = new Map<string, Endpoint>();
   const lists = [];
   for (const [path, item] of Object.entries(spec.paths)) {
-    for (const [method, operation] of Object.entries(item)) {
-      if (method === "parameters") continue;
+    for (const [, operation] of operationsOf(item)) {
       const id = operation.operationId;
-      const body = operation.requestBody?.content["application/json"].schema;
+      const body = operation.requestBody?.content["application/json"]?.schema;
       const response = (operation.responses[200] ?? operation.responses[201])?.content?.[
         "application/json"
       ]?.schema;
-      const data = response && schemas[ref(response)].properties.data;
+      const data = response && schemas[ref(response)]?.properties?.data;
       const op = {
         id,
         path,
         parameters: operation.parameters ?? [],
-        request: body && schemas[ref(body)].properties.data,
+        request: body && schemas[ref(body)]?.properties?.data,
         name: data?.$ref && ref(data),
       };
       ops.set(id, op);
@@ -159,7 +189,7 @@ export function instances(spec) {
   const resources = [];
   const lookups = [];
   const families = new Set(
-    [...ops.keys()].filter((id) => id.endsWith("_getInstance")).map((id) => id.split("_")[0]),
+    [...ops.keys()].filter((id) => id.endsWith("_getInstance")).map((id) => id.split("_")[0]!),
   );
   for (const family of Object.keys(indirect)) families.add(family);
   families.add("betaAppClipInvocationLocalizations");
@@ -171,63 +201,74 @@ export function instances(spec) {
     const update = ops.get(family + "_updateInstance");
     const remove = ops.get(family + "_deleteInstance");
     const [via, scope] = indirect[family] ?? [];
-    const name = (get ?? update ?? create).name;
+    const name = (get ?? update ?? create)?.name;
+    assert(name, family);
     if (["App", "BundleId", "BetaGroup"].includes(name)) continue;
     const record = schemas[name];
-    const [type] = record.properties.type.enum;
+    assert(record, name);
+    const type = discriminator(record);
     const keys =
       identities[name] ??
       (/Localization(V2)?$/.test(name) && create && "locale" in fieldsOf(create.request)
         ? ["locale"]
         : undefined);
     if (!keys && !editable[name] && !via) {
+      assert(get, name);
       lookups.push({ name, operation: get.id });
       continue;
     }
     const included = name === "BetaAppClipInvocationLocalization";
-    let list, parent, parentType;
+    let list: Endpoint | undefined, parent: string | undefined, parentType: string | undefined;
     if (keys) {
-      assert.equal(create.name, name);
-      const relationships = create.request.properties.relationships;
+      assert(create?.request && create.name === name, name);
+      const relationships = create.request.properties?.relationships;
       const required = relationships?.required ?? [];
       assert(required.length <= 1, "Multiple parents for " + name);
       [parent] = required;
-      if (parent)
-        [parentType] = relationships.properties[parent].properties.data.properties.type.enum;
+      if (parent) {
+        assert(relationships);
+        parentType = discriminator(field(field(relationships, parent), "data"));
+      }
       if (included) {
         list = ops.get(parentType + "_getInstance");
-        const linkage =
-          schemas[list.name].properties.relationships.properties[type].properties.data;
-        assert.equal(linkage.items.properties.type.enum[0], type);
+        const owner = list?.name && schemas[list.name];
+        assert(list && owner, name);
+        const linkage = field(field(field(owner, "relationships"), type), "data");
+        assert(linkage.items);
+        assert.equal(discriminator(linkage.items), type);
         assert(
-          list.parameters.some((p) => p.name === "include" && p.schema.items.enum.includes(type)),
+          list.parameters.some((p) => p.name === "include" && p.schema.items?.enum?.includes(type)),
         );
       } else {
-        const matches = lists.filter(
+        const matches: Endpoint[] = lists.filter(
           (candidate) => candidate.name === name && candidate.parent === parentType,
         );
         assert.equal(matches.length, 1, "Check discovery for " + name);
         [list] = matches;
       }
-      assert(!list.parameters.some((p) => p.required), "Required discovery filter for " + name);
+      assert(
+        list && !list.parameters.some((p) => p.required),
+        "Required discovery filter for " + name,
+      );
     }
     if (via) {
       list = ops.get(via);
+      assert(list, via);
       assert.equal(scope ? list.name : lists.find((l) => l.id === via)?.name, name);
     }
     const fields = keys
-      ? Object.keys(fieldsOf(create.request)).filter((k) => !omitOnCreate[name]?.includes(k))
-      : (editable[name] ?? Object.keys(fieldsOf(update.request)).filter((k) => k !== "secret"));
+      ? Object.keys(fieldsOf(create?.request)).filter((k) => !omitOnCreate[name]?.includes(k))
+      : (editable[name] ?? Object.keys(fieldsOf(update?.request)).filter((k) => k !== "secret"));
     const projection = projectAttributes[name] && [...fields, ...projectAttributes[name]];
     const observable = observableFields(schemas, name);
     for (const field of [...(projection ?? fields), ...(keys ?? [])])
       assert(field in observable, name + " cannot observe " + field);
     const writable = fields.filter((field) => update && field in fieldsOf(update.request));
     if (!keys) assert.equal(writable.length, fields.length, "Check update for " + name);
-    if (writable.length) assert.equal(update.name, name);
-    const deletion = keys && !included && remove;
-    const operations = [get, list, keys && create, writable.length && update, deletion]
-      .filter(Boolean)
+    if (writable.length) assert.equal(update?.name, name);
+    const deletion = keys && !included ? remove : undefined;
+    const operations = [get, list, keys && create, writable.length ? update : undefined, deletion]
+      .filter((op) => op !== undefined)
       .map((op) => op.id);
     const source = instanceSource({
       name,
@@ -271,7 +312,9 @@ function instanceSource({
   projection,
   included,
   remove,
-}) {
+}: Instance) {
+  assert(list || (get && !keys && !scope), name);
+  const listId = list?.id;
   const parentKey = scope ?? (parent && (parent.endsWith("Id") ? parent : parent + "Id"));
   const identity = keys ? [...(parentKey ? [parentKey] : []), ...keys] : [scope ?? "id"];
   const parentField = parentKey ? ` & { ${parentKey}: string }` : "";
@@ -281,7 +324,7 @@ function instanceSource({
     ...fields.filter((k) => !writable.includes(k)),
   ];
   const filter = keys?.find((k) =>
-    list.parameters.some(
+    list?.parameters.some(
       (p) =>
         p.name === "filter[" + k + "]" && p.schema.items?.type === "string" && !p.schema.items.enum,
     ),
@@ -292,7 +335,7 @@ function instanceSource({
   ]
     .filter(Boolean)
     .join(", ");
-  const state = (record, from, expected = "") => {
+  const state = (record: string, from: string, expected = "") => {
     const result = `yield* toAttributes(${record}${expected ? ", " + expected : ""})`;
     return parentKey ? `{ ...${result}, ${parentKey}: ${from}.${parentKey} }` : result;
   };
@@ -302,17 +345,18 @@ function instanceSource({
   if (response) return yield* toAttributes(response.data, id);
 });\n\n`
     : "";
-  const includeLimit =
-    included && list.parameters.find((p) => p.name === `limit[${type}]`)?.schema.maximum;
+  const includeLimit = included
+    ? list?.parameters.find((p) => p.name === `limit[${type}]`)?.schema.maximum
+    : undefined;
   if (included)
     assert(
-      Number.isSafeInteger(includeLimit) && includeLimit > 0,
+      includeLimit !== undefined && Number.isSafeInteger(includeLimit) && includeLimit > 0,
       "Check include limit for " + name,
     );
   const lookup = included
     ? `const find = Effect.fn(function* (client: AppleClient, props: Lookup) {
   if (!(${selectors})) return yield* fail('${name} requires ${identity.join(", ")}');
-  const response = yield* client.call('${list.id}', {
+  const response = yield* client.call('${listId}', {
     path: { id: props.${parentKey} }, query: { include: ['${type}'], 'limit[${type}]': ${includeLimit} },
   });
   yield* validateIdentity(response.data, '${parentType}', props.${parentKey});
@@ -331,19 +375,19 @@ function instanceSource({
 });`
     : scope
       ? `const find = Effect.fn(function* (client: AppleClient, props: Lookup) {
-  const response = yield* client.call('${list.id}', { path: { id: props.${scope} } }).pipe(Effect.catchTag('AppleHttpError', missing));
+  const response = yield* client.call('${listId}', { path: { id: props.${scope} } }).pipe(Effect.catchTag('AppleHttpError', missing));
   if (response?.data) return ${state("response.data", "props")};
 });`
       : !get && !keys
         ? `const find = Effect.fn(function* (client: AppleClient, { id }: Lookup) {
-  const items = yield* records(client.pages('${list.id}', {}));
+  const items = yield* records(client.pages('${listId}', {}));
   const match = yield* unique('${name}', items.filter(item => item.id === id));
   if (match) return yield* toAttributes(match, id);
 });`
         : keys
           ? `const find = Effect.fn(function* (client: AppleClient, props: Lookup) {
   if (!(${selectors})) return yield* fail('${name} requires ${identity.join(", ")}');
-  const items = yield* records(client.pages('${list.id}', ${query ? `{ ${query} }` : "{}"}));
+  const items = yield* records(client.pages('${listId}', ${query ? `{ ${query} }` : "{}"}));
   const match = yield* unique('${name}', items.filter(item => ${keys.map((k) => `item.attributes?.${k} === props.${k}`).join(" && ")}));
   if (match) return ${state("match", "props")};
 });`

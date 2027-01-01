@@ -133,8 +133,8 @@ Run `pnpm generate` to download [Apple's OpenAPI archive](https://developer.appl
 When Apple changes the specification:
 
 1. Run `pnpm generate:update`. It replaces the ignored `openapi.oas.json` and prints the version and checksum without changing the pin or the generated client.
-2. Review the schema changes and the response corrections in `scripts/generate.mjs`. Update the pinned checksum there only after reviewing the file.
+2. Review the schema changes and the response corrections in `scripts/codegen/generate.ts`. Update the pinned checksum there only after reviewing the file.
 3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
 4. Review the generated diff for changes to operation IDs, required inputs, and response types. Run `APPLE_OPENAPI_FILE=openapi.oas.json pnpm test` to compare the route table with the extracted specification.
 
-`scripts/instances.mjs` defines the reviewed discovery keys and editable fields. `scripts/relationships.mjs` selects relationships with a reliable read operation. `scripts/resources.mjs` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
+`scripts/codegen/instances.ts` defines the reviewed discovery keys and editable fields. `scripts/codegen/relationships.ts` selects relationships with a reliable read operation. `scripts/codegen/resources.ts` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.

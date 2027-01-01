@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
 
+import {
+  discriminator,
+  field,
+  jsonSchema,
+  ref,
+  type Message,
+  type Specification,
+} from "./openapi.ts";
+
+function document(spec: Specification, message?: Message) {
+  const schema = spec.components.schemas[ref(jsonSchema(message))];
+  assert(schema, "Missing relationship document");
+  return schema;
+}
+
 // One owner per edge. Use individualTesters rather than a tester's potentially
 // inherited builds. Never infer membership lifecycles from a collection PATCH.
-const memberships = [
+const memberships: [string, string, string, string, string, string?][] = [
   ["BetaGroupBetaTester", "v1/betaGroups", "betaTesters", "betaGroupId", "betaTesterId"],
   ["BetaGroupBuild", "v1/betaGroups", "builds", "betaGroupId", "buildId", "hasAccessToAllBuilds"],
   ["BuildIndividualTester", "v1/builds", "individualTesters", "buildId", "betaTesterId"],
@@ -44,28 +59,32 @@ const memberships = [
   ["UserVisibleApp", "v1/users", "visibleApps", "userId", "appId", "allAppsVisible"],
 ];
 
-export function relationships(spec) {
+export function relationships(spec: Specification) {
   const edges = memberships.map(([name, collection, relation, parent, member, automatic]) => {
     const path = `/${collection}/{id}`;
     const parentType = collection.split("/")[1];
     const route = spec.paths[`${path}/relationships/${relation}`];
+    assert(route?.get && route.post && route.delete, name);
     const endpoints = [route.get, route.post, route.delete];
-    if (automatic) endpoints.push(spec.paths[path].get);
+    if (automatic) {
+      const parentRead = spec.paths[path]?.get;
+      assert(parentRead, path);
+      endpoints.push(parentRead);
+    }
     const operations = endpoints.map((operation) => {
       assert(operation.operationId && !operation.deprecated, name);
       return operation.operationId;
     });
     const [list, add, remove, getParent] = operations;
-    const document = (message) =>
-      spec.components.schemas[message.content["application/json"].schema.$ref.split("/").pop()];
-    const response = document(route.get.responses[200]);
-    assert.equal(response.properties.links.$ref, "#/components/schemas/PagedDocumentLinks");
-    const data = response.properties.data;
+    const response = document(spec, route.get.responses[200]);
+    assert.equal(field(response, "links").$ref, "#/components/schemas/PagedDocumentLinks");
+    const data = field(response, "data");
     assert.equal(data.type, "array");
-    const [type] = data.items.properties.type.enum;
-    assert.deepEqual(data.items.properties.type.enum, [type]);
+    assert(data.items);
+    const type = discriminator(data.items);
+    assert.deepEqual(field(data.items, "type").enum, [type]);
     for (const operation of [route.post, route.delete]) {
-      assert.deepEqual(document(operation.requestBody).properties.data, data, name);
+      assert.deepEqual(field(document(spec, operation.requestBody), "data"), data, name);
     }
 
     const guard = automatic
@@ -188,15 +207,21 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
 
 // A to-one relationship is a slot owned by its parent. Changing the target updates
 // that slot, not the identity. These schemas do not promise a DELETE or null PATCH.
-function assignment(spec, name, collection, relation, parent, target) {
+function assignment(
+  spec: Specification,
+  name: string,
+  collection: string,
+  relation: string,
+  parent: string,
+  target: string,
+) {
   const route = spec.paths[`/v1/${collection}/{id}/relationships/${relation}`];
-  const data = (message) =>
-    spec.components.schemas[message.content["application/json"].schema.$ref.split("/").pop()]
-      .properties.data;
+  assert(route?.patch && route.get, name);
+  const data = (message?: Message) => field(document(spec, message), "data");
   const linkage = data(route.patch.requestBody);
   assert.deepEqual(linkage, data(route.get.responses[200]));
   assert.equal(linkage.type, "object");
-  const [type] = linkage.properties.type.enum;
+  const type = discriminator(linkage);
   const operations = [route.get.operationId, route.patch.operationId];
   const source = `import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
