@@ -24,4 +24,4 @@ jobs:
       id-token: write
       actions: read
     with:
-      zizmor-version: v1.25.0
+      zizmor-version: latest
