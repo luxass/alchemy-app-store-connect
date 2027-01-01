@@ -1,7 +1,7 @@
-import { WebFailure } from './Iris.js';
-import type { Portal } from './Portal.js';
+import { WebFailure } from "./Iris.js";
+import type { Portal } from "./Portal.js";
 
-export type KeyKind = 'apnsKey' | 'signInKey' | 'apiKey';
+export type KeyKind = "apnsKey" | "signInKey" | "apiKey";
 
 export interface KeyRecord {
   id: string;
@@ -15,21 +15,23 @@ export interface KeyRecord {
   allAppsVisible?: boolean;
 }
 
-const services = { apnsKey: 'U27F4V844T', signInKey: 'APPLE_ID_AUTH_KEY_CONFIGURATION' };
+const services = { apnsKey: "U27F4V844T", signInKey: "APPLE_ID_AUTH_KEY_CONFIGURATION" };
 
 function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new WebFailure('Invalid Apple key metadata.');
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new WebFailure("Invalid Apple key metadata.");
   return value as Record<string, unknown>;
 }
 
 function text(value: unknown) {
-  if (typeof value !== 'string' || !value.trim()) throw new WebFailure('Missing Apple key metadata.');
+  if (typeof value !== "string" || !value.trim())
+    throw new WebFailure("Missing Apple key metadata.");
   return value.trim();
 }
 
 function keyId(value: unknown, seen?: Set<string>) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9]{1,32}$/.test(value) || seen?.has(value)) {
-    throw new WebFailure('Invalid or duplicate Apple key ID.');
+  if (typeof value !== "string" || !/^[A-Za-z0-9]{1,32}$/.test(value) || seen?.has(value)) {
+    throw new WebFailure("Invalid or duplicate Apple key ID.");
   }
   seen?.add(value);
   return value;
@@ -37,18 +39,20 @@ function keyId(value: unknown, seen?: Set<string>) {
 
 function portalKeys(value: unknown) {
   const page = record(value);
-  if (page.resultCode !== 0 || !Array.isArray(page.keys)) throw new WebFailure('Could not read Developer Portal keys.');
+  if (page.resultCode !== 0 || !Array.isArray(page.keys))
+    throw new WebFailure("Could not read Developer Portal keys.");
   return { page, keys: page.keys.map(record) };
 }
 
 async function keyDetail(portal: Portal, id: string) {
-  const { keys } = portalKeys(await portal.legacy('/account/auth/key/get', { keyId: keyId(id) }));
-  if (keys.length !== 1 || keys[0].keyId !== id) throw new WebFailure('Developer key identity changed.');
+  const { keys } = portalKeys(await portal.legacy("/account/auth/key/get", { keyId: keyId(id) }));
+  if (keys.length !== 1 || keys[0]?.keyId !== id)
+    throw new WebFailure("Developer key identity changed.");
   return keys[0];
 }
 
 function keyServices(key: Record<string, unknown>) {
-  if (!Array.isArray(key.services)) throw new WebFailure('Missing Developer Portal key services.');
+  if (!Array.isArray(key.services)) throw new WebFailure("Missing Developer Portal key services.");
   return key.services.map(record);
 }
 
@@ -59,16 +63,31 @@ async function keySummaries(portal: Portal) {
   const result: Record<string, unknown>[] = [];
   let total: number | undefined;
   for (let number = 1; number <= 100; number++) {
-    const { page, keys } = portalKeys(await portal.legacy('/account/auth/key/list', {
-      pageNumber: String(number), pageSize: '1000', sort: 'name=asc',
-    }));
+    const { page, keys } = portalKeys(
+      await portal.legacy("/account/auth/key/list", {
+        pageNumber: String(number),
+        pageSize: "1000",
+        sort: "name=asc",
+      }),
+    );
     const size = page.pageSize ?? 1000;
-    if ((page.pageNumber !== undefined && page.pageNumber !== number) || typeof size !== 'number' ||
-      !Number.isSafeInteger(size) || size <= 0 || keys.length > size) throw new WebFailure('Invalid key pagination.');
+    if (
+      (page.pageNumber !== undefined && page.pageNumber !== number) ||
+      typeof size !== "number" ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      keys.length > size
+    )
+      throw new WebFailure("Invalid key pagination.");
     if (page.totalRecords !== undefined) {
       const count = page.totalRecords;
-      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || (total !== undefined && total !== count)) {
-        throw new WebFailure('Inconsistent Developer Portal key count.');
+      if (
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count < 0 ||
+        (total !== undefined && total !== count)
+      ) {
+        throw new WebFailure("Inconsistent Developer Portal key count.");
       }
       total = count;
     }
@@ -79,7 +98,7 @@ async function keySummaries(portal: Portal) {
     if (total === undefined ? keys.length < size : seen.size === total) return result;
     if (!keys.length || (total !== undefined && seen.size > total)) break;
   }
-  throw new WebFailure('Incomplete Developer Portal key list.');
+  throw new WebFailure("Incomplete Developer Portal key list.");
 }
 
 async function developerKeys(kind: keyof typeof services, portal: Portal): Promise<KeyRecord[]> {
@@ -87,38 +106,51 @@ async function developerKeys(kind: keyof typeof services, portal: Portal): Promi
   for (const summary of await keySummaries(portal)) {
     const id = keyId(summary.keyId);
     const key = summary.services == null ? await keyDetail(portal, id) : summary;
-    const serviceIds = keyServices(key).map(service => text(service.id));
+    const serviceIds = keyServices(key).map((service) => text(service.id));
     if (!serviceIds.includes(services[kind])) continue;
     const canRevoke = key.canRevoke ?? summary.canRevoke;
-    result.push({ id, name: text(key.keyName ?? summary.keyName), kind, serviceIds,
-      ...(typeof canRevoke === 'boolean' && { canRevoke }) });
+    result.push({
+      id,
+      name: text(key.keyName ?? summary.keyName),
+      kind,
+      serviceIds,
+      ...(typeof canRevoke === "boolean" && { canRevoke }),
+    });
   }
   return result;
 }
 
-const teamKeyPath = 'apiKeys?include=createdBy,revokedBy,provider&sort=-isActive,-revokingDate&limit=2000';
-const teamKeyUrl = new URL(teamKeyPath, 'https://appstoreconnect.apple.com/iris/v1/');
+const teamKeyPath =
+  "apiKeys?include=createdBy,revokedBy,provider&sort=-isActive,-revokingDate&limit=2000";
+const teamKeyUrl = new URL(teamKeyPath, "https://appstoreconnect.apple.com/iris/v1/");
 
 function nextTeamKeyPage(link: unknown) {
   if (link == null) return undefined;
-  const href = text(typeof link === 'string' ? link : record(link).href);
-  const url = URL.parse(href, teamKeyUrl);
-  if (!url || url.origin !== teamKeyUrl.origin || url.pathname !== teamKeyUrl.pathname || url.username || url.password || url.hash) {
-    throw new WebFailure('Invalid team key pagination link.');
+  const href = text(typeof link === "string" ? link : record(link).href);
+  const url = URL.parse(href, teamKeyUrl.href);
+  if (
+    !url ||
+    url.origin !== teamKeyUrl.origin ||
+    url.pathname !== teamKeyUrl.pathname ||
+    url.username ||
+    url.password ||
+    url.hash
+  ) {
+    throw new WebFailure("Invalid team key pagination link.");
   }
   // Rebuild the query so a response cannot request additional fields or a different key endpoint.
   const next = new URL(teamKeyUrl);
   let advanced = false;
   for (const [name, value] of url.searchParams) {
     if (teamKeyUrl.searchParams.get(name) === value) continue;
-    if (!['cursor', 'page', 'offset'].includes(name) || !value || next.searchParams.has(name)) {
-      throw new WebFailure('Unexpected team key pagination parameter.');
+    if (!["cursor", "page", "offset"].includes(name) || !value || next.searchParams.has(name)) {
+      throw new WebFailure("Unexpected team key pagination parameter.");
     }
     next.searchParams.set(name, value);
     advanced = true;
   }
-  if (!advanced) throw new WebFailure('Missing team key pagination cursor.');
-  return 'apiKeys' + next.search;
+  if (!advanced) throw new WebFailure("Missing team key pagination cursor.");
+  return "apiKeys" + next.search;
 }
 
 async function teamKeys(irisGet: (path: string) => Promise<unknown>): Promise<KeyRecord[]> {
@@ -128,105 +160,149 @@ async function teamKeys(irisGet: (path: string) => Promise<unknown>): Promise<Ke
   let path: string | undefined = teamKeyPath;
   let total: number | undefined;
   while (path) {
-    if (pages.has(path) || pages.size >= 100) throw new WebFailure('Team key pagination did not terminate.');
+    if (pages.has(path) || pages.size >= 100)
+      throw new WebFailure("Team key pagination did not terminate.");
     pages.add(path);
     const { data, links, meta } = record(await irisGet(path));
-    if (!Array.isArray(data)) throw new WebFailure('Missing team API key list.');
+    if (!Array.isArray(data)) throw new WebFailure("Missing team API key list.");
     for (const item of data) {
       const { id, type, attributes } = record(item);
-      if (type !== 'apiKeys') throw new WebFailure('Unexpected team key resource type.');
+      if (type !== "apiKeys") throw new WebFailure("Unexpected team key resource type.");
       const { nickname, isActive, roles, keyType, allAppsVisible } = record(attributes);
-      if (typeof isActive !== 'boolean' || (roles != null && !Array.isArray(roles))) {
-        throw new WebFailure('Invalid team API key metadata.');
+      if (typeof isActive !== "boolean" || (roles != null && !Array.isArray(roles))) {
+        throw new WebFailure("Invalid team API key metadata.");
       }
-      keys.push({ id: keyId(id, seen), name: text(nickname), kind: 'apiKey', isActive,
+      keys.push({
+        id: keyId(id, seen),
+        name: text(nickname),
+        kind: "apiKey",
+        isActive,
         ...(Array.isArray(roles) && { roles: roles.map(text) }),
         ...(keyType != null && { keyType: text(keyType) }),
-        ...(typeof allAppsVisible === 'boolean' && { allAppsVisible }) });
+        ...(typeof allAppsVisible === "boolean" && { allAppsVisible }),
+      });
     }
     path = nextTeamKeyPage(links == null ? undefined : record(links).next);
     const paging = meta == null ? undefined : record(meta).paging;
     if (paging != null) {
       const { total: count, nextCursor } = record(paging);
-      if (nextCursor && !path) throw new WebFailure('Missing team key pagination link.');
+      if (nextCursor && !path) throw new WebFailure("Missing team key pagination link.");
       if (count !== undefined) {
-        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || (total !== undefined && count !== total)) {
-          throw new WebFailure('Inconsistent team key count.');
+        if (
+          typeof count !== "number" ||
+          !Number.isSafeInteger(count) ||
+          count < 0 ||
+          (total !== undefined && count !== total)
+        ) {
+          throw new WebFailure("Inconsistent team key count.");
         }
         total = count;
       }
     }
   }
-  if (total !== undefined && keys.length !== total) throw new WebFailure('Incomplete team key list.');
+  if (total !== undefined && keys.length !== total)
+    throw new WebFailure("Incomplete team key list.");
   return keys;
 }
 
 export async function listKeys(
-  kind: KeyKind, portal: Portal | undefined, irisGet: (path: string) => Promise<unknown>,
+  kind: KeyKind,
+  portal: Portal | undefined,
+  irisGet: (path: string) => Promise<unknown>,
 ): Promise<KeyRecord[]> {
-  if (kind === 'apiKey') return teamKeys(irisGet);
-  if (kind !== 'apnsKey' && kind !== 'signInKey') throw new WebFailure('Unsupported Apple key kind.');
-  if (!portal?.teamId) throw new WebFailure('Select a Developer Portal team to list keys.');
+  if (kind === "apiKey") return teamKeys(irisGet);
+  if (kind !== "apnsKey" && kind !== "signInKey")
+    throw new WebFailure("Unsupported Apple key kind.");
+  if (!portal?.teamId) throw new WebFailure("Select a Developer Portal team to list keys.");
   return developerKeys(kind, portal);
 }
 
 // Only the interactive CLI imports these mutations. No operation here downloads a private key.
 function developerService(portal: Portal, kind: keyof typeof services) {
-  if (!portal.teamId) throw new WebFailure('Select a Developer Portal team first.');
-  if (kind !== 'apnsKey' && kind !== 'signInKey') throw new WebFailure('Unsupported developer key kind.');
+  if (!portal.teamId) throw new WebFailure("Select a Developer Portal team first.");
+  if (kind !== "apnsKey" && kind !== "signInKey")
+    throw new WebFailure("Unsupported developer key kind.");
   return services[kind];
 }
 
 export async function createDeveloperKey(
-  portal: Portal, kind: 'apnsKey' | 'signInKey', name: string, bundleId?: string,
+  portal: Portal,
+  kind: "apnsKey" | "signInKey",
+  name: string,
+  bundleId?: string,
 ): Promise<string> {
   const serviceId = developerService(portal, kind);
   const keyName = text(name);
-  if (kind === 'apnsKey' && bundleId !== undefined) throw new WebFailure('APNs keys are team-scoped.');
-  const configuration = kind === 'apnsKey'
-    ? { isNew: true, serviceId, identifiers: {}, environment: 'all', scope: 'team' }
-    : { isNew: true, serviceId, identifiers: { bundle: [keyId(bundleId)] } };
+  if (kind === "apnsKey" && bundleId !== undefined)
+    throw new WebFailure("APNs keys are team-scoped.");
+  const configuration =
+    kind === "apnsKey"
+      ? { isNew: true, serviceId, identifiers: {}, environment: "all", scope: "team" }
+      : { isNew: true, serviceId, identifiers: { bundle: [keyId(bundleId)] } };
   const existing = await keySummaries(portal);
-  if (existing.some(key => text(key.keyName) === keyName)) throw new WebFailure('A developer key already has that name.');
+  if (existing.some((key) => text(key.keyName) === keyName))
+    throw new WebFailure("A developer key already has that name.");
   let id: string;
   try {
-    const { keys } = portalKeys(await portal.legacyJson('/account/auth/key/v2/create', {
-      name: keyName, serviceConfigurationsRequests: [configuration],
-    }));
-    if (keys.length !== 1) throw new WebFailure('Unexpected created key count.');
-    id = keyId(keys[0].keyId);
-    if (existing.some(key => key.keyId === id)) throw new WebFailure('Unexpected existing key ID.');
+    const { keys } = portalKeys(
+      await portal.legacyJson("/account/auth/key/v2/create", {
+        name: keyName,
+        serviceConfigurationsRequests: [configuration],
+      }),
+    );
+    if (keys.length !== 1) throw new WebFailure("Unexpected created key count.");
+    id = keyId(keys[0]!.keyId);
+    if (existing.some((key) => key.keyId === id))
+      throw new WebFailure("Unexpected existing key ID.");
   } catch {
-    throw new WebFailure('Could not confirm key creation. Check the Developer Portal before retrying.');
+    throw new WebFailure(
+      "Could not confirm key creation. Check the Developer Portal before retrying.",
+    );
   }
   try {
     const detail = await keyDetail(portal, id);
-    const verified = keyServices(detail).some(service => service.id === serviceId && (kind === 'apnsKey' ||
-      (Array.isArray(service.configurations) && service.configurations.some(value => {
-        const config = record(value);
-        return config.type === 'bundle' && config.id === bundleId;
-      }))));
-    if (!verified) throw new WebFailure('Configuration mismatch.');
+    const verified = keyServices(detail).some(
+      (service) =>
+        service.id === serviceId &&
+        (kind === "apnsKey" ||
+          (Array.isArray(service.configurations) &&
+            service.configurations.some((value) => {
+              const config = record(value);
+              return config.type === "bundle" && config.id === bundleId;
+            }))),
+    );
+    if (!verified) throw new WebFailure("Configuration mismatch.");
   } catch {
-    throw new WebFailure(`Created key ${id}, but its configuration could not be verified. Inspect it before retrying.`);
+    throw new WebFailure(
+      `Created key ${id}, but its configuration could not be verified. Inspect it before retrying.`,
+    );
   }
   return id;
 }
 
-export async function revokeDeveloperKey(portal: Portal, kind: 'apnsKey' | 'signInKey', id: string): Promise<void> {
+export async function revokeDeveloperKey(
+  portal: Portal,
+  kind: "apnsKey" | "signInKey",
+  id: string,
+): Promise<void> {
   const serviceId = developerService(portal, kind);
   const detail = await keyDetail(portal, id);
   const targets = keyServices(detail);
-  if (targets.length !== 1 || targets[0].id !== serviceId) {
-    throw new WebFailure('Only a key dedicated to the selected service can be revoked.');
+  if (targets.length !== 1 || targets[0]?.id !== serviceId) {
+    throw new WebFailure("Only a key dedicated to the selected service can be revoked.");
   }
-  if (detail.canRevoke !== true) throw new WebFailure('Apple does not allow this account to revoke the key.');
-  if (!(await keySummaries(portal)).some(key => key.keyId === id)) throw new WebFailure('Key no longer listed.');
+  if (detail.canRevoke !== true)
+    throw new WebFailure("Apple does not allow this account to revoke the key.");
+  if (!(await keySummaries(portal)).some((key) => key.keyId === id))
+    throw new WebFailure("Key no longer listed.");
   try {
-    const response = record(await portal.legacy('/account/auth/key/revoke', { keyId: id }));
-    if (response.resultCode !== 0) throw new WebFailure('Invalid revocation response.');
-    if ((await keySummaries(portal)).some(key => key.keyId === id)) throw new WebFailure('Key still listed.');
+    const response = record(await portal.legacy("/account/auth/key/revoke", { keyId: id }));
+    if (response.resultCode !== 0) throw new WebFailure("Invalid revocation response.");
+    if ((await keySummaries(portal)).some((key) => key.keyId === id))
+      throw new WebFailure("Key still listed.");
   } catch {
-    throw new WebFailure('Could not confirm key revocation. Check the Developer Portal before retrying.');
+    throw new WebFailure(
+      "Could not confirm key revocation. Check the Developer Portal before retrying.",
+    );
   }
 }

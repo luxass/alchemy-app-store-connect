@@ -1,4 +1,4 @@
-// Generated from App Store Connect 4.6.1 by scripts/generate.mjs. Do not edit.
+// Generated from App Store Connect 4.6.1 by scripts/codegen/generate.ts. Do not edit.
 import type { Operations } from './Operations.js';
 
 export type Route = readonly [method: string, path: string, requiredQuery: readonly string[], body: boolean, formats: readonly string[]];

@@ -20,17 +20,20 @@ Resource outputs and lookups expose Apple attributes directly. For example, use 
 The public provider registers 95 native resources. The four above and the two media set resources have handwritten providers. The [generated exports](src/generated/index.ts) include 43 more resources that support creation, 34 that manage existing records only, and 12 relationships. Another 107 exports support read-only lookup. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.
 
 ```ts
-const app = Apple.App.lookup({ bundleId: 'com.example.app' });
-const group = yield* Apple.SubscriptionGroup('Premium', {
-  appId: app.id,
-  referenceName: 'Premium',
-});
+const app = Apple.App.lookup({ bundleId: "com.example.app" });
+const group =
+  yield *
+  Apple.SubscriptionGroup("Premium", {
+    appId: app.id,
+    referenceName: "Premium",
+  });
 
-yield* Apple.Subscription('Monthly', {
-  groupId: group.id,
-  productId: 'com.example.premium.monthly',
-  name: 'Monthly',
-});
+yield *
+  Apple.Subscription("Monthly", {
+    groupId: group.id,
+    productId: "com.example.premium.monthly",
+    name: "Monthly",
+  });
 ```
 
 A membership such as `BetaGroupBetaTester` manages one pair of IDs, not the entire tester list. A to-one relationship such as `AppStoreVersionBuild` manages the selected build for a version. The provider does not submit or release that version.
@@ -40,17 +43,19 @@ A membership such as `BetaGroupBetaTester` manages one pair of IDs, not the enti
 [Read-only exports](src/generated/Lookups.ts) such as `Apple.Certificate.lookup({ id })` resolve to Alchemy outputs. They have no create or delete lifecycle. `Apple.query` accepts any public GET operation and returns the response as an Alchemy output. For example:
 
 ```ts
-const territories = Apple.query('territories_getCollection', {});
+const territories = Apple.query("territories_getCollection", {});
 ```
 
 Use `Apple.action` outside the stack for a single explicit mutation. It returns an Effect that requires `AppleApi`. For example, this prepares a webhook ping but does not send it:
 
 ```ts
-const ping = Apple.action('webhookPings_createInstance', {
-  body: { data: {
-    type: 'webhookPings',
-    relationships: { webhook: { data: { type: 'webhooks', id: webhookId } } },
-  } },
+const ping = Apple.action("webhookPings_createInstance", {
+  body: {
+    data: {
+      type: "webhookPings",
+      relationships: { webhook: { data: { type: "webhooks", id: webhookId } } },
+    },
+  },
 }).pipe(Effect.provideService(Apple.AppleApi, client));
 ```
 
@@ -61,11 +66,13 @@ Run the Effect only when you intend to send the request. The provider does not s
 `AppScreenshotSet` and `AppPreviewSet` support lookup by Apple ID or by localization and display type. To create a set in a stack, specify the localization's resource type and ID:
 
 ```ts
-const screenshots = yield* Apple.AppScreenshotSet('EnglishScreenshots', {
-  parentType: 'appStoreVersionLocalizations',
-  parentId: localization.id,
-  screenshotDisplayType: 'APP_IPHONE_67',
-});
+const screenshots =
+  yield *
+  Apple.AppScreenshotSet("EnglishScreenshots", {
+    parentType: "appStoreVersionLocalizations",
+    parentId: localization.id,
+    screenshotDisplayType: "APP_IPHONE_67",
+  });
 ```
 
 The other supported parents are `appCustomProductPageLocalizations` and `appStoreVersionExperimentTreatmentLocalizations`. Use `previewType` instead of `screenshotDisplayType` for previews. Existing sets require adoption. Removal retains the set and its contents.
@@ -73,13 +80,18 @@ The other supported parents are `appCustomProductPageLocalizations` and `appStor
 Upload a file **outside the stack** with the resolved Apple set ID. Each run reserves a new asset. This example assumes `client` is an authenticated `AppleClient`:
 
 ```ts
-const receipt = await Effect.runPromise(Apple.uploadAsset('appScreenshots', {
-  file: './screenshots/home.png', appScreenshotSetId: setId,
-}).pipe(Effect.provideService(Apple.AppleApi, client)));
+const receipt = await Effect.runPromise(
+  Apple.uploadAsset("appScreenshots", {
+    file: "./screenshots/home.png",
+    appScreenshotSetId: setId,
+  }).pipe(Effect.provideService(Apple.AppleApi, client)),
+);
 
-const status = await Effect.runPromise(Apple.assetStatus('appScreenshots', receipt.id).pipe(
-  Effect.provideService(Apple.AppleApi, client),
-));
+const status = await Effect.runPromise(
+  Apple.assetStatus("appScreenshots", receipt.id).pipe(
+    Effect.provideService(Apple.AppleApi, client),
+  ),
+);
 ```
 
 For video, use `appPreviews` with `appPreviewSetId`. See [AssetInputs](src/generated/Assets.ts) for all 22 file families. Build and background asset uploads use different checksum protocols and are not included.
@@ -89,19 +101,21 @@ The uploader sends the file name and size to Apple, validates all byte ranges, s
 ## Public client
 
 ```ts
-import { AppleClient } from '@luxass/alchemy-app-store-connect/client';
-import { Effect, Redacted } from 'effect';
+import { AppleClient } from "@luxass/alchemy-app-store-connect/client";
+import { Effect, Redacted } from "effect";
 
 const client = new AppleClient({
-  type: 'team',
+  type: "team",
   issuerId,
   keyId,
   privateKey: Redacted.make(privateKeyPem),
 });
 
-const apps = await Effect.runPromise(client.call('apps_getCollection', {
-  query: { 'filter[bundleId]': ['com.example.app'] },
-}));
+const apps = await Effect.runPromise(
+  client.call("apps_getCollection", {
+    query: { "filter[bundleId]": ["com.example.app"] },
+  }),
+);
 ```
 
 For an individual API key, set `type` to `individual` and omit `issuerId`.
@@ -139,7 +153,7 @@ From the provider checkout, use an existing Services ID identifier (not the bund
 
 ```sh
 pnpm run build
-node dist/web/cli.js login --developer --persist -- node examples/web-plan.mjs com.example.signin
+node dist/web/cli.js login --developer --persist -- node examples/web-plan.ts com.example.signin
 ```
 
 This runs Alchemy's planner directly with `Web.providers()`. It does not need the Alchemy CLI, an API key or an infrastructure checkout. The example uses a read-only session and in-memory state. Expect `SignIn (Web.ServiceId): adopted`. This is the proposed action, not an actual adoption. Nothing calls apply. A second run starts with empty state and should propose adoption again.
@@ -172,20 +186,26 @@ pnpm exec apple-web logout
 Use `Web.providers()` inside `apple-web login -- …` to load the confirmed session from the environment. Alternatively, register `Web.providers({ account, providerId })` with your stack. Use the email and numeric provider ID from the login window. For a read-only reference, use `Web.App.lookup({ bundleId })`. You can also read an app directly without an Alchemy stack:
 
 ```ts
-import { Effect } from 'effect';
-import * as Web from '@luxass/alchemy-app-store-connect/web';
+import * as Web from "@luxass/alchemy-app-store-connect/web";
+import { Effect } from "effect";
 
-const client = Web.webClient({ account: 'you@example.com', providerId: 12345 });
-const app = await Effect.runPromise(client.findApp('com.example.app'));
+const client = Web.webClient({ account: "you@example.com", providerId: 12345 });
+const app = await Effect.runPromise(client.findApp("com.example.app"));
 ```
 
 Login is read-only by default. To allow app creation, start a new session with `apple-web login --allow-app-creation`. Register the bundle ID first. This example creates the app and its initial version and localization in a stack:
 
 ```ts
-const app = yield* Web.App('Example', {
-  bundleId: 'com.example.app', sku: 'example-ios', name: 'Example',
-  primaryLocale: 'en-US', platform: 'IOS', versionString: '1.0',
-});
+const app =
+  yield *
+  Web.App("Example", {
+    bundleId: "com.example.app",
+    sku: "example-ios",
+    name: "Example",
+    primaryLocale: "en-US",
+    platform: "IOS",
+    versionString: "1.0",
+  });
 ```
 
 An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
@@ -210,7 +230,7 @@ Pass `teamId` alongside `account` and `providerId` to `Web.providers()` or `Web.
 
 ```ts
 const client = Web.webClient({ account, providerId, teamId });
-for (const kind of ['appGroup', 'serviceId', 'iCloudContainer'] as const) {
+for (const kind of ["appGroup", "serviceId", "iCloudContainer"] as const) {
   const records = await Effect.runPromise(client.listIdentifiers(kind));
   console.log(kind, records.length);
 }
@@ -223,9 +243,12 @@ For bundle ID discovery, use `client.listBundleIds()` or `client.findBundleId('c
 To inspect all links for one capability without changing it, use the bundle’s opaque Apple resource ID:
 
 ```ts
-const links = await Effect.runPromise(client.listAssignments({
-  bundleId: bundleResourceId, kind: 'appGroup',
-}));
+const links = await Effect.runPromise(
+  client.listAssignments({
+    bundleId: bundleResourceId,
+    kind: "appGroup",
+  }),
+);
 ```
 
 `client.inspectAssignments(bundleResourceId)` reads all three capabilities in one request. The detailed CLI check uses this read-only summary. If Apple omits a total or reports a placeholder, the summary labels counts as observed only. Do not treat those counts as a complete list.
@@ -235,12 +258,18 @@ Each link contains `bundleId`, `kind` and `targetId`. If Apple omits the paging 
 To allow registration, add `--allow-identifier-creation` to `login --developer`. Registering an iCloud container can be permanent. To allow bundle ID links, add `--allow-assignments` separately. Neither flag allows app creation or key changes.
 
 ```ts
-const group = yield* Web.AppGroup('Shared', {
-  identifier: 'group.com.example.shared', name: 'Shared',
-});
-yield* Web.BundleIdAssignment('SharedAccess', {
-  bundleId: bundle.id, kind: 'appGroup', targetId: group.id,
-});
+const group =
+  yield *
+  Web.AppGroup("Shared", {
+    identifier: "group.com.example.shared",
+    name: "Shared",
+  });
+yield *
+  Web.BundleIdAssignment("SharedAccess", {
+    bundleId: bundle.id,
+    kind: "appGroup",
+    targetId: group.id,
+  });
 ```
 
 `bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. If Apple omits exact counts or returns incomplete settings, make the assignment in the Developer portal instead. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
@@ -252,20 +281,21 @@ yield* Web.BundleIdAssignment('SharedAccess', {
 Inspect the current lists with a read-only session before you adopt them:
 
 ```ts
-const service = await Effect.runPromise(client.findIdentifier('serviceId', 'com.example.signin'));
-if (!service) throw new Error('Services ID not found');
+const service = await Effect.runPromise(client.findIdentifier("serviceId", "com.example.signin"));
+if (!service) throw new Error("Services ID not found");
 const current = await Effect.runPromise(client.getServiceIdDomains(service.id));
 ```
 
 Use the opaque Apple resource IDs in the stack. Include **every domain and return URL you want to keep**. The first deployment requires adoption. Leave secrets out of URLs because Alchemy stores this configuration in state.
 
 ```ts
-yield* Web.ServiceIdDomains('SignIn', {
-  serviceId: service.id,
-  primaryBundleId: current.primaryBundleId,
-  domains: ['login.example.com'],
-  returnUrls: ['https://login.example.com/apple/callback'],
-});
+yield *
+  Web.ServiceIdDomains("SignIn", {
+    serviceId: service.id,
+    primaryBundleId: current.primaryBundleId,
+    domains: ["login.example.com"],
+    returnUrls: ["https://login.example.com/apple/callback"],
+  });
 ```
 
 Use nonempty lists. Each return URL must use HTTPS and match a listed host exactly. The provider rejects credentials and fragments in URLs. To allow changes, start `apple-web login --developer --allow-service-id-domains` and confirm `REPLACE` in the terminal. The other write flags do not authorize domain changes.
@@ -288,9 +318,13 @@ These commands require a separate login and confirmation. Download new keys dire
 
 The generated files in `src/generated/` are part of the package source. You do not need the specification to build the package.
 
-1. Download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) and extract `openapi.oas.json` into the repository root.
-2. For a new release, review the schema changes and the response corrections in `scripts/generate.mjs`. Update the SHA-256 checksum for the extracted JSON file.
-3. Run `pnpm generate`, then `pnpm build` and `pnpm test`.
+Run `pnpm generate` to download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) with Node.js, extract the JSON with `unzip` and verify its SHA-256 checksum before generating the client. To work offline, pass a local file: `pnpm generate ./openapi.oas.json`. The same checksum applies.
+
+When Apple changes the specification:
+
+1. Run `pnpm generate:update`. It replaces the ignored `openapi.oas.json` and prints the version and checksum without changing the pin or the generated client.
+2. Review the schema changes and the response corrections in `scripts/codegen/generate.ts`. Update the pinned checksum there only after reviewing the file.
+3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
 4. Review the generated diff for changes to operation IDs, required inputs, and response types. Run `APPLE_OPENAPI_FILE=openapi.oas.json pnpm test` to compare the route table with the extracted specification.
 
-`scripts/instances.mjs` defines the reviewed discovery keys and editable fields. `scripts/relationships.mjs` selects relationships with a reliable read operation. `scripts/resources.mjs` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
+`scripts/codegen/instances.ts` defines the reviewed discovery keys and editable fields. `scripts/codegen/relationships.ts` selects relationships with a reliable read operation. `scripts/codegen/resources.ts` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
