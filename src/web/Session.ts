@@ -4,8 +4,10 @@ import { basename, dirname, isAbsolute } from "node:path";
 
 import { Context, Data, Effect } from "effect";
 
+import type { AgreementsStatus } from "./Agreements.js";
 import type { AppTransferStatus } from "./AppTransfer.js";
 import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
 import type { DomainProps, DomainRecord } from "./DomainGraph.js";
 import type {
   BundleRecord,
@@ -118,6 +120,8 @@ export function webClient(options: WebOptions) {
       run<{ keyId: string }>({ operation: "createKey", props }).pipe(
         Effect.map(({ keyId }) => keyId),
       ),
+    getAgreementsStatus: () => run<AgreementsStatus>({ operation: "getAgreementsStatus" }),
+    listBusinessAgreements: () => run<BusinessAgreement[]>({ operation: "listBusinessAgreements" }),
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: "find", bundleId }),
     getAppTransferStatus: (appId: string) =>
       run<AppTransferStatus>({ operation: "getAppTransferStatus", appId }),

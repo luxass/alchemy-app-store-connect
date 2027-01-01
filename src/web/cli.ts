@@ -11,7 +11,9 @@ import { createInterface } from "node:readline/promises";
 
 import { Effect } from "effect";
 
+import { getAgreementsStatus, runAgreementCommand } from "./Agreements.js";
 import { openBrowser } from "./Browser.js";
+import { businessAgreements } from "./BusinessAgreements.js";
 import {
   checkAccount,
   currentAccount,
@@ -33,6 +35,8 @@ import { websitePushApi } from "./WebsitePushApi.js";
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
        apple-web status | logout
        apple-web app-transfer-status
+       apple-web agreements-status | download-agreement | accept-agreements
+       apple-web business-agreements | accept-business-agreement
        apple-web check [--developer [--details]]
        apple-web login [--developer] --allow-key-creation
        apple-web create-team-key | download-team-key | revoke-team-key
@@ -353,6 +357,10 @@ async function main(args: string[]) {
     return;
   }
   const persist = flags.includes("--persist");
+  const program = ["agreements-status", "download-agreement", "accept-agreements"].includes(
+    command,
+  );
+  const business = command === "business-agreements" || command === "accept-business-agreement";
   const keyCommand = /^(create|download|revoke)-(team|individual|apns|sign-in)-key$/.exec(command);
   if (command === "download-individual-key")
     throw new WebFailure(
@@ -360,7 +368,7 @@ async function main(args: string[]) {
     );
   const developerKey = keyCommand?.[2] === "apns" || keyCommand?.[2] === "sign-in";
   const deleteWebsitePush = command === "delete-website-push-id";
-  const developer = deleteWebsitePush || flags.includes("--developer") || developerKey;
+  const developer = program || deleteWebsitePush || flags.includes("--developer") || developerKey;
   const allowKeyCreation = flags.includes("--allow-key-creation");
   if (
     allowKeyCreation &&
@@ -404,7 +412,15 @@ async function main(args: string[]) {
           permissions.replaceDomains))
     )
       throw new WebFailure(help);
-  } else if (flags.length || (!deleteWebsitePush && !keyCommand && !["logout","app-transfer-status"].includes(command))) throw new WebFailure(help);
+  } else if (
+    flags.length ||
+    (!business &&
+      !program &&
+      !deleteWebsitePush &&
+      !keyCommand &&
+      !["logout", "app-transfer-status"].includes(command))
+  )
+    throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
     throw new WebFailure("Run apple-web in an interactive macOS or Linux terminal.");
   let directory: string | undefined;
@@ -473,6 +489,13 @@ async function main(args: string[]) {
         console.log(JSON.stringify(await api.transferStatus(appId)));
         return;
       }
+      const contracts = businessAgreements(browser, account);
+      if (business) {
+        const result =
+          command === "business-agreements" ? await contracts.list() : await contracts.accept(ask);
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
       let portal: Portal | undefined;
       if (developer) {
         await ask(
@@ -493,13 +516,16 @@ async function main(args: string[]) {
         }
         const writable =
           permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
-        const access = deleteWebsitePush
-          ? "deleteWebsitePush"
-          : developerKey || allowKeyCreation
-            ? "keys"
-            : writable
-              ? "identifiers"
-              : "read";
+        const access =
+          command === "accept-agreements"
+            ? "agreements"
+            : deleteWebsitePush
+              ? "deleteWebsitePush"
+              : developerKey || allowKeyCreation
+                ? "keys"
+                : writable
+                  ? "identifiers"
+                  : "read";
         portal = developerPortal(browser, account, teamId, access);
       }
       if (deleteWebsitePush && portal) {
@@ -514,6 +540,18 @@ async function main(args: string[]) {
           throw new WebFailure("Website Push ID deletion not confirmed.");
         await website.delete(id, entry.identifier);
         console.log("Verified Website Push ID deletion.");
+        return;
+      }
+      if (program && portal) {
+        const result =
+          command === "agreements-status"
+            ? await getAgreementsStatus(portal)
+            : await runAgreementCommand(
+                portal,
+                command === "download-agreement" ? "download" : "accept",
+                ask,
+              );
+        console.log(JSON.stringify(result, null, 2));
         return;
       }
       const approveKey: KeyApproval = async (description, requestSignal) => {
@@ -558,7 +596,13 @@ async function main(args: string[]) {
         await serve(
           socket,
           account,
-          webOperations(api, portal, permissions, allowKeyCreation ? approveKey : undefined),
+          webOperations(
+            api,
+            portal,
+            permissions,
+            contracts.list,
+            allowKeyCreation ? approveKey : undefined,
+          ),
           access,
           controller.signal,
           child

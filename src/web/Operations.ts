@@ -1,3 +1,4 @@
+import { getAgreementsStatus, type AgreementsStatus } from "./Agreements.js";
 import type { AppTransferStatus } from "./AppTransfer.js";
 import {
   assignments,
@@ -5,6 +6,7 @@ import {
   type AssignmentProps,
   type AssignmentSummary,
 } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
 import { readDomains, updateDomains, type DomainProps, type DomainRecord } from "./DomainGraph.js";
 import {
   identifiers,
@@ -27,6 +29,7 @@ export type WebRequest =
   | { operation: "listWebsitePushIds" }
   | { operation: "getWebsitePushId"; id: string }
   | { operation: "createWebsitePushId"; props: WebsitePushProps }
+  | { operation: "getAgreementsStatus" | "listBusinessAgreements" }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
@@ -41,6 +44,8 @@ export type WebRequest =
 export type WebResult =
   | AppRecord
   | AppTransferStatus
+  | AgreementsStatus
+  | BusinessAgreement[]
   | DomainRecord
   | WebsitePushRecord
   | WebsitePushRecord[]
@@ -65,6 +70,7 @@ export function webOperations(
   api: ReturnType<typeof iris>,
   portal: Portal | undefined,
   permissions: Permissions,
+  listBusinessAgreements: () => Promise<BusinessAgreement[]>,
   approveKey?: KeyApproval,
 ) {
   const keys = keyManagement(api, portal, approveKey);
@@ -90,6 +96,8 @@ export function webOperations(
       }
       case "getAppTransferStatus":
         return api.transferStatus(request.appId);
+      case "listBusinessAgreements":
+        return listBusinessAgreements();
       case "find":
       case "get":
       case "create":
@@ -114,6 +122,8 @@ export function webOperations(
         if (!permissions.createIdentifiers)
           throw new WebFailure("Website Push ID creation requires --allow-identifier-creation.");
         return websitePushApi(portal).create(request.props);
+      case "getAgreementsStatus":
+        return getAgreementsStatus(portal);
       case "listBundleIds":
         return listBundleIds(portal);
       case "getServiceIdDomains":

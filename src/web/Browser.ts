@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
+import { agreementDocumentRequest } from "./Agreements.js";
 import { WebFailure } from "./Iris.js";
 
 const origin = "https://appstoreconnect.apple.com";
@@ -31,6 +32,10 @@ type KeyMetadata = { type: string; id: string; attributes?: Record<string, unkno
 // to login are rejected. No cookie, password or verification code crosses the pipe.
 async function request(path: string, method: string, body?: object) {
   if (location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
+  const business =
+    /^\/WebObjects\/iTunesConnect\.woa\/ra\/v1\/contentProviders\/([A-Za-z0-9_-]+)\//u.exec(
+      path,
+    )?.[1];
   const individual = path.startsWith("/iris/v2/apiKeys");
   const keys = individual || path.startsWith("/iris/v1/apiKeys");
   const response = await fetch(path, {
@@ -39,26 +44,33 @@ async function request(path: string, method: string, body?: object) {
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrer: individual
-      ? "https://appstoreconnect.apple.com/access/integrations/api/individual-keys"
-      : keys
-        ? "https://appstoreconnect.apple.com/access/integrations/api"
-        : undefined,
+    referrer: business
+      ? "https://appstoreconnect.apple.com/business"
+      : individual
+        ? "https://appstoreconnect.apple.com/access/integrations/api/individual-keys"
+        : keys
+          ? "https://appstoreconnect.apple.com/access/integrations/api"
+          : undefined,
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       "X-Requested-With": "XMLHttpRequest",
       ...(keys && { "X-CSRF-ITC": "[asc-ui]" }),
+      ...(business && {
+        "X-CSRF-ITC": "agreements-ui",
+        "X-Connect-Team-Type": "PURPLESOFTWARE",
+        "X-Connect-Team-ID": business,
+      }),
     },
     signal: AbortSignal.timeout(25_000),
     body: JSON.stringify(body),
   });
   const status = response.status;
   if (!response.ok || status === 204) return { status };
-  if (method === "PATCH" || (individual && method === "POST")) return { status };
+  if (method === "PATCH" || ((individual || business) && method === "POST")) return { status };
   const result = (await response.json()) as {
     user?: { emailAddress?: string };
-    provider?: { providerId?: string | number };
+    provider?: { providerId?: string | number; publicProviderId?: string };
     data: KeyMetadata | KeyMetadata[];
     links?: unknown;
     meta?: unknown;
@@ -66,7 +78,11 @@ async function request(path: string, method: string, body?: object) {
   if (path === "/olympus/v1/session") {
     return {
       status,
-      result: { account: result.user?.emailAddress, providerId: result.provider?.providerId },
+      result: {
+        account: result.user?.emailAddress,
+        providerId: result.provider?.providerId,
+        publicProviderId: result.provider?.publicProviderId,
+      },
     };
   }
   if (keys) {
@@ -116,11 +132,14 @@ async function portalRequest(
 ) {
   if (location.origin !== "https://developer.apple.com" || !path.startsWith("/services-account/"))
     return { status: -1 };
+  const agreement = /\/account\/(?:getAgreementHistory|getNotifications|acceptAgreements)$/u.test(
+    path,
+  );
   const state = globalThis as typeof globalThis & { csrf?: string; csrfTime?: string };
   const headers = new Headers({
     "X-Requested-With": "XMLHttpRequest",
     Accept:
-      format === "form"
+      agreement || format === "form"
         ? "application/json, text/javascript, */*; q=0.01"
         : format === "api"
           ? "application/vnd.api+json, application/json"
@@ -153,10 +172,12 @@ async function portalRequest(
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
-    referrer: websitePushId
-      ? "https://developer.apple.com/account/resources/identifiers/websitePushId/edit/" +
-        websitePushId
-      : "https://developer.apple.com/account/resources/identifiers/list",
+    referrer: agreement
+      ? "https://developer.apple.com/account"
+      : websitePushId
+        ? "https://developer.apple.com/account/resources/identifiers/websitePushId/edit/" +
+          websitePushId
+        : "https://developer.apple.com/account/resources/identifiers/list",
     cache: "no-store",
     signal: AbortSignal.timeout(25_000),
   });
@@ -362,6 +383,12 @@ export async function openBrowser(profile: string, debug = false, persistent = f
     call(path: string, method = "GET", body?: object) {
       const args = body ? [path, method, body] : [path, method];
       return evaluate(origin, `(${request.toString()})(...${JSON.stringify(args)})`);
+    },
+    agreementDocument(url: string) {
+      return evaluate(
+        "https://developer.apple.com",
+        `(${agreementDocumentRequest.toString()})(${JSON.stringify(url)})`,
+      );
     },
     async portal(input: PortalRequest) {
       const start = Date.now();

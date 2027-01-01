@@ -13,6 +13,8 @@ const legacyReads = new Set([
 
 export interface Portal {
   readonly teamId: string;
+  contractMessages(): Promise<unknown>;
+  agreementDocument(url: string): Promise<unknown>;
   legacy(path: string, fields: Record<string, string>): Promise<unknown>;
   legacyJson(path: string, body: object): Promise<unknown>;
   downloadKey(id: string): Promise<unknown>;
@@ -94,16 +96,18 @@ export function developerPortal(
   browser: Browser,
   account: WebAccount,
   teamId: string,
-  access: "read" | "identifiers" | "keys" | "deleteWebsitePush",
+  access: "read" | "identifiers" | "keys" | "deleteWebsitePush" | "agreements",
 ): Portal {
   const attempted = new Set<string>();
   async function run(input: PortalRequest) {
     const keyAction = input.path.startsWith(legacyBase + "/account/auth/key/");
     const required = input.deleteWebsitePush
       ? "deleteWebsitePush"
-      : keyAction
-        ? "keys"
-        : "identifiers";
+      : input.path === legacyBase + "/account/acceptAgreements"
+        ? "agreements"
+        : keyAction
+          ? "keys"
+          : "identifiers";
     if (!input.read && access !== required)
       throw new WebFailure("Developer portal session is read-only.");
     checkAccount(account, await currentAccount(browser));
@@ -136,14 +140,27 @@ export function developerPortal(
         body: new URLSearchParams({ ...fields, teamId }).toString(),
       });
     },
+    async contractMessages() {
+      checkAccount(account, await currentAccount(browser));
+      const { status, result } = await browser.call("/olympus/v1/contractMessages");
+      if (status !== 200) throw new WebFailure("Cannot read App Store Connect agreement alerts.");
+      return result;
+    },
+    async agreementDocument(url) {
+      checkAccount(account, await currentAccount(browser));
+      const { status, result } = await browser.agreementDocument(url);
+      if (status !== 200) throw new WebFailure("Agreement download failed.");
+      return result;
+    },
     legacyJson(path, body) {
-      if (path !== "/account/auth/key/v2/create")
+      const read = path === "/account/getAgreementHistory" || path === "/account/getNotifications";
+      if (!read && path !== "/account/acceptAgreements" && path !== "/account/auth/key/v2/create")
         throw new WebFailure("Unsupported Developer portal action.");
       return run({
         path: legacyBase + path,
         format: "json",
         method: "POST",
-        read: false,
+        read,
         body: JSON.stringify({ ...body, teamId }),
       });
     },
