@@ -1,6 +1,21 @@
 # @luxass/alchemy-app-store-connect
 
-The public App Store Connect client uses Effect and Node.js 24 or later. It does not need an Apple Account session.
+Use Node.js 24 or later. The provider and client use the public App Store Connect API. Neither needs an Apple Account session.
+
+## Alchemy provider
+
+Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). Set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
+
+- `App.lookup({ bundleId })` references an existing app without taking ownership. Adopt an app to manage its metadata. The public API cannot create or delete apps.
+- `BundleId` registers a bundle identifier. Only the name can change in place.
+- `BundleIdCapability` manages one capability and its settings on a bundle ID.
+- `BetaGroup` manages a TestFlight group, not its membership or builds.
+
+All four resources default to retention. Existing matches require explicit adoption before the provider can change them.
+
+Resource outputs expose Apple attributes directly. For example, use `bundle.id`, `bundle.identifier` and `bundle.platform`. The public client returns the original JSON:API documents.
+
+## Public client
 
 ```ts
 import { AppleClient } from "@luxass/alchemy-app-store-connect/client";

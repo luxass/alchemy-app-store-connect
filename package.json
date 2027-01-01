@@ -8,7 +8,7 @@
   ],
   "type": "module",
   "exports": {
-    ".": "./dist/client.js",
+    ".": "./dist/index.js",
     "./client": "./dist/client.js"
   },
   "scripts": {

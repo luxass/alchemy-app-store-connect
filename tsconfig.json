@@ -14,6 +14,10 @@
     "esModuleInterop": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
+    "paths": {
+      "@luxass/alchemy-app-store-connect": ["./src/index.ts"],
+      "@luxass/alchemy-app-store-connect/client": ["./src/client.ts"]
+    },
     "types": ["node"]
   },
   "include": ["src", "scripts", "test", "examples", "*.config.ts"],
