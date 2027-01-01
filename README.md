@@ -218,6 +218,12 @@ const app =
 
 An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
 
+### App transfer status
+
+Use `Web.AppTransfer.lookup({ appId: app.id })` in a stack or `client.getAppTransferStatus(appId)` with a web client. Supply the numeric App Store Connect app ID as a string, not a bundle identifier. For a one-off check, run `apple-web app-transfer-status` and sign in. No Developer portal team is required.
+
+The result distinguishes `presence: "present"` (with `requestId` and optional `state`), `"none"` (Apple returned a null reference) and `"unknown"` (Apple omitted the link). This does not establish eligibility or list incoming transfers. Initiate, accept, cancel or decline transfers in App Store Connect.
+
 ### Apple Developer portal
 
 After updating the package, restart any running login process so the CLI and client use the same socket protocol. For read-only access, run:

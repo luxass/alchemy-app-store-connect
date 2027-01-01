@@ -31,6 +31,7 @@ import { webClient, type AppleWebError } from "./Session.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
        apple-web status | logout
+       apple-web app-transfer-status
        apple-web check [--developer [--details]]
        apple-web login [--developer] --allow-key-creation
        apple-web create-team-key | download-team-key | revoke-team-key
@@ -399,7 +400,7 @@ async function main(args: string[]) {
           permissions.replaceDomains))
     )
       throw new WebFailure(help);
-  } else if (flags.length || (!keyCommand && command !== "logout")) throw new WebFailure(help);
+  } else if (flags.length || (!keyCommand && !["logout","app-transfer-status"].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
     throw new WebFailure("Run apple-web in an interactive macOS or Linux terminal.");
   let directory: string | undefined;
@@ -463,6 +464,11 @@ async function main(args: string[]) {
       if ((await ask("Confirm by typing the numeric provider ID: ")) !== String(account.providerId))
         throw new WebFailure("Provider not confirmed.");
       const api = iris(browser, account);
+      if (command === "app-transfer-status") {
+        const appId = await ask("Numeric App Store Connect app ID: ");
+        console.log(JSON.stringify(await api.transferStatus(appId)));
+        return;
+      }
       let portal: Portal | undefined;
       if (developer) {
         await ask(

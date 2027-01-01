@@ -1,3 +1,4 @@
+import type { AppTransferStatus } from "./AppTransfer.js";
 import {
   assignments,
   type AssignmentLookup,
@@ -21,6 +22,7 @@ import type { Portal } from "./Portal.js";
 // No arbitrary portal URLs, key downloads, private material or revocations cross the socket.
 export type WebRequest =
   | AppRequest
+  | { operation: "getAppTransferStatus"; appId: string }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
@@ -34,6 +36,7 @@ export type WebRequest =
 
 export type WebResult =
   | AppRecord
+  | AppTransferStatus
   | DomainRecord
   | BundleRecord[]
   | IdentifierRecord[]
@@ -79,6 +82,8 @@ export function webOperations(
           throw new WebFailure("Invalid Apple key ID.");
         return { keyId };
       }
+      case "getAppTransferStatus":
+        return api.transferStatus(request.appId);
       case "find":
       case "get":
       case "create":

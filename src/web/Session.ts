@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute } from "node:path";
 
 import { Context, Data, Effect } from "effect";
 
+import type { AppTransferStatus } from "./AppTransfer.js";
 import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
 import type { DomainProps, DomainRecord } from "./DomainGraph.js";
 import type {
@@ -117,6 +118,8 @@ export function webClient(options: WebOptions) {
         Effect.map(({ keyId }) => keyId),
       ),
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: "find", bundleId }),
+    getAppTransferStatus: (appId: string) =>
+      run<AppTransferStatus>({ operation: "getAppTransferStatus", appId }),
     getApp: (id: string) => run<AppRecord>({ operation: "get", id }),
     createApp: (props: AppProps) => run<AppRecord>({ operation: "create", props }),
     getServiceIdDomains: (serviceId: string) =>
