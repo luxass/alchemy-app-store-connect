@@ -1,9 +1,11 @@
+import { getAgreementsStatus, type AgreementsStatus } from "./Agreements.js";
 import {
   assignments,
   type AssignmentLookup,
   type AssignmentProps,
   type AssignmentSummary,
 } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
 import { readDomains, updateDomains, type DomainProps, type DomainRecord } from "./DomainGraph.js";
 import {
   identifiers,
@@ -20,6 +22,7 @@ import type { Portal } from "./Portal.js";
 // The socket carries named operations, never arbitrary portal URLs, headers or key actions.
 export type WebRequest =
   | AppRequest
+  | { operation: "getAgreementsStatus" | "listBusinessAgreements" }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
@@ -32,6 +35,8 @@ export type WebRequest =
 
 export type WebResult =
   | AppRecord
+  | AgreementsStatus
+  | BusinessAgreement[]
   | DomainRecord
   | BundleRecord[]
   | IdentifierRecord[]
@@ -53,11 +58,14 @@ export function webOperations(
   api: ReturnType<typeof iris>,
   portal: Portal | undefined,
   permissions: Permissions,
+  listBusinessAgreements: () => Promise<BusinessAgreement[]>,
 ) {
   const registry = portal && identifiers(portal);
   const links = portal && assignments(portal);
   return async (request: WebRequest, teamId?: string): Promise<WebResult> => {
     switch (request.operation) {
+      case "listBusinessAgreements":
+        return listBusinessAgreements();
       case "find":
       case "get":
       case "create":
@@ -74,6 +82,8 @@ export function webOperations(
     switch (request.operation) {
       case "listKeys":
         return listKeys(request.kind, portal, api.getKeyPage);
+      case "getAgreementsStatus":
+        return getAgreementsStatus(portal);
       case "listBundleIds":
         return listBundleIds(portal);
       case "getServiceIdDomains":

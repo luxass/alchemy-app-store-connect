@@ -11,7 +11,9 @@ import { createInterface } from "node:readline/promises";
 
 import { Effect } from "effect";
 
+import { getAgreementsStatus, runAgreementCommand } from "./Agreements.js";
 import { openBrowser } from "./Browser.js";
+import { businessAgreements } from "./BusinessAgreements.js";
 import {
   checkAccount,
   currentAccount,
@@ -28,6 +30,8 @@ import { webClient, type AppleWebError } from "./Session.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
        apple-web status | logout
+       apple-web agreements-status | download-agreement | accept-agreements
+       apple-web business-agreements | accept-business-agreement
        apple-web check [--developer [--details]]
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
@@ -282,7 +286,11 @@ async function main(args: string[]) {
   }
   const persist = flags.includes("--persist");
   const developerKey = /^(create|revoke)-(apns|sign-in)-key$/.exec(command);
-  const developer = flags.includes("--developer") || !!developerKey;
+  const program = ["agreements-status", "download-agreement", "accept-agreements"].includes(
+    command,
+  );
+  const business = command === "business-agreements" || command === "accept-business-agreement";
+  const developer = program || flags.includes("--developer") || !!developerKey;
   const permissions = {
     createApps: flags.includes("--allow-app-creation"),
     createIdentifiers: flags.includes("--allow-identifier-creation"),
@@ -319,7 +327,10 @@ async function main(args: string[]) {
       throw new WebFailure(help);
   } else if (
     flags.length ||
-    (!developerKey && !["logout", "create-team-key", "revoke-team-key"].includes(command))
+    (!business &&
+      !program &&
+      !developerKey &&
+      !["logout", "create-team-key", "revoke-team-key"].includes(command))
   )
     throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
@@ -385,6 +396,13 @@ async function main(args: string[]) {
       if ((await ask("Confirm by typing the numeric provider ID: ")) !== String(account.providerId))
         throw new WebFailure("Provider not confirmed.");
       const api = iris(browser, account);
+      const contracts = businessAgreements(browser, account);
+      if (business) {
+        const result =
+          command === "business-agreements" ? await contracts.list() : await contracts.accept(ask);
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
       let portal: Portal | undefined;
       if (developer) {
         await ask(
@@ -405,10 +423,27 @@ async function main(args: string[]) {
         }
         const writable =
           permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
-        const access = developerKey ? "keys" : writable ? "identifiers" : "read";
+        const access =
+          command === "accept-agreements"
+            ? "agreements"
+            : developerKey
+              ? "keys"
+              : writable
+                ? "identifiers"
+                : "read";
         portal = developerPortal(browser, account, teamId, access);
       }
-      if (developerKey && portal) {
+      if (program && portal) {
+        const result =
+          command === "agreements-status"
+            ? await getAgreementsStatus(portal)
+            : await runAgreementCommand(
+                portal,
+                command === "download-agreement" ? "download" : "accept",
+                ask,
+              );
+        console.log(JSON.stringify(result, null, 2));
+      } else if (developerKey && portal) {
         await manageDeveloperKey(
           portal,
           developerKey[1]!,
@@ -437,7 +472,7 @@ async function main(args: string[]) {
         await serve(
           socket,
           account,
-          webOperations(api, portal, permissions),
+          webOperations(api, portal, permissions, contracts.list),
           access,
           controller.signal,
           child

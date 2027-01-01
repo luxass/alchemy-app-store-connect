@@ -4,7 +4,9 @@ import { basename, dirname, isAbsolute } from "node:path";
 
 import { Context, Data, Effect } from "effect";
 
+import type { AgreementsStatus } from "./Agreements.js";
 import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
 import type { DomainProps, DomainRecord } from "./DomainGraph.js";
 import type {
   BundleRecord,
@@ -106,6 +108,8 @@ export function webClient(options: WebOptions) {
   const listKeys = (kind: KeyKind) => run<KeyRecord[]>({ operation: "listKeys", kind });
   return {
     teamId: options.teamId,
+    getAgreementsStatus: () => run<AgreementsStatus>({ operation: "getAgreementsStatus" }),
+    listBusinessAgreements: () => run<BusinessAgreement[]>({ operation: "listBusinessAgreements" }),
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: "find", bundleId }),
     getApp: (id: string) => run<AppRecord>({ operation: "get", id }),
     createApp: (props: AppProps) => run<AppRecord>({ operation: "create", props }),

@@ -178,6 +178,19 @@ The CLI opens Chrome, checks your sign-in and asks you to confirm the provider a
 
 The command inherits your terminal and environment. Only run code you trust. Once it exits, the CLI closes the browser, removes the socket and returns the command's exit code. Without `--persist`, the same command uses a temporary profile.
 
+### Agreements
+
+Alchemy can inspect agreements. It cannot accept them. Each acceptance command opens a new browser session, asks for explicit IDs and requires typed confirmation. Review the terms in Apple’s UI first. If verification fails, check the current status before retrying. The command does not retry acceptance.
+
+| Agreement                  | Alchemy lookup                    | Web client                        | Interactive status              |
+| -------------------------- | --------------------------------- | --------------------------------- | ------------------------------- |
+| Developer Program          | `Web.Agreements.lookup()`         | `client.getAgreementsStatus()`    | `apple-web agreements-status`   |
+| App Store Connect Business | `Web.BusinessAgreements.lookup()` | `client.listBusinessAgreements()` | `apple-web business-agreements` |
+
+**Developer Program.** For the lookup, use `login --developer` and the confirmed team. Status combines App Store Connect alerts, agreement history and outstanding notifications. An alert alone does not identify a pending agreement. Use `apple-web download-agreement` to save one available PDF to a new file without overwriting an existing file. Signed download URLs stay out of the results. Only the Account Holder should run `apple-web accept-agreements`. Enter one or more pending IDs separated by spaces. The command checks the selected agreements again before submitting and verifies the updated history.
+
+**Business.** Use an App Store Connect login. An active contract can have a pending update. To accept an eligible replacement, run `apple-web accept-business-agreement` and supply `availableNewContractConfigId`, not the current `configId`. Confirmation means **you agree to both the terms and Family Sharing**. The command checks the provider, legal entity, locale and consent fields and verifies the active configuration afterward. Start new contracts in [App Store Connect Business](https://appstoreconnect.apple.com/business).
+
 ### Reuse a local browser profile
 
 `--persist` lets Chrome keep its own browsing data, including sign-in cookies, under `~/.alchemy-apple-web/profile`. Use it only on a trusted machine. Do not copy this directory to CI, share it, or use this browser window for unrelated browsing. The CLI never exports cookies. Apple can still require a fresh sign-in or two-factor authentication. Each login starts read-only unless you explicitly supply write flags again.

@@ -15,6 +15,12 @@ import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.j
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./Session.js";
 
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
+export type {
+  AgreementsStatus,
+  AgreementContractMessage,
+  DeveloperAgreement,
+} from "./Agreements.js";
+export type { BusinessAgreement } from "./BusinessAgreements.js";
 export type { AppProps, AppRecord, WebAccount } from "./Iris.js";
 export type {
   BundleRecord,
@@ -56,6 +62,18 @@ export const BundleId = {
           Effect.orDie,
         ),
       ),
+    ),
+};
+
+// Legal acceptance is not a resource lifecycle operation.
+export const Agreements = {
+  lookup: () =>
+    Output.fromEffect(AppleWebApi.use((client) => client.getAgreementsStatus()).pipe(Effect.orDie)),
+};
+export const BusinessAgreements = {
+  lookup: () =>
+    Output.fromEffect(
+      AppleWebApi.use((client) => client.listBusinessAgreements()).pipe(Effect.orDie),
     ),
 };
 
