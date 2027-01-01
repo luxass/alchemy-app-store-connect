@@ -1,35 +1,45 @@
 {
   "name": "@luxass/alchemy-app-store-connect",
   "version": "0.0.0",
-  "type": "module",
   "description": "Manage App Store Connect resources with Alchemy v2",
   "repository": "github:luxass/alchemy-app-store-connect",
   "files": [
     "dist"
   ],
+  "type": "module",
   "exports": {
     ".": "./dist/index.js",
     "./client": "./dist/client.js"
   },
+  "scripts": {
+    "build": "tsdown",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "prepack": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "generate": "node scripts/generate.mjs",
+    "generate:update": "node scripts/generate.mjs --update"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:types",
+    "alchemy": "catalog:runtime",
+    "effect": "catalog:runtime",
+    "oxfmt": "catalog:dev",
+    "oxlint": "catalog:dev",
+    "oxlint-tsgolint": "catalog:dev",
+    "tsdown": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vitest": "catalog:dev"
+  },
+  "peerDependencies": {
+    "alchemy": "catalog:peer",
+    "effect": "catalog:peer"
+  },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.30.1",
-  "scripts": {
-    "build": "tsc",
-    "prepack": "tsc",
-    "check": "tsc && tsc -p tsconfig.test.json",
-    "test": "tsc && node --test test/*.test.ts test/*.test.mjs",
-    "generate": "node scripts/generate.mjs"
-  },
-  "peerDependencies": {
-    "alchemy": "2.0.0-beta.88",
-    "effect": "~4.2.0"
-  },
-  "devDependencies": {
-    "alchemy": "2.0.0-beta.88",
-    "effect": "4.2.1",
-    "typescript": "6.0.3",
-    "@types/node": "24.10.1"
-  }
+  "packageManager": "pnpm@12.30.1"
 }

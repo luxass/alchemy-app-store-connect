@@ -1,49 +1,82 @@
-import assert from 'node:assert/strict';
+import assert from "node:assert/strict";
 
 // One owner per edge. Use individualTesters rather than a tester's potentially
 // inherited builds. Never infer membership lifecycles from a collection PATCH.
 const memberships = [
-  ['BetaGroupBetaTester', 'v1/betaGroups', 'betaTesters', 'betaGroupId', 'betaTesterId'],
-  ['BetaGroupBuild', 'v1/betaGroups', 'builds', 'betaGroupId', 'buildId', 'hasAccessToAllBuilds'],
-  ['BuildIndividualTester', 'v1/builds', 'individualTesters', 'buildId', 'betaTesterId'],
-  ['AppCustomProductPageLocalizationSearchKeyword', 'v1/appCustomProductPageLocalizations', 'searchKeywords', 'appCustomProductPageLocalizationId', 'appKeywordId'],
-  ['AppStoreVersionLocalizationSearchKeyword', 'v1/appStoreVersionLocalizations', 'searchKeywords', 'appStoreVersionLocalizationId', 'appKeywordId'],
-  ['GameCenterAppVersionCompatibilityVersion', 'v1/gameCenterAppVersions', 'compatibilityVersions', 'gameCenterAppVersionId', 'compatibilityVersionId'],
-  ['GameCenterLeaderboardSetGameCenterLeaderboard', 'v2/gameCenterLeaderboardSets', 'gameCenterLeaderboards', 'gameCenterLeaderboardSetId', 'gameCenterLeaderboardId'],
-  ['SubscriptionRetentionMessageOffer', 'v1/subscriptions', 'retentionMessageOffers', 'subscriptionId', 'retentionOfferId'],
-  ['UserVisibleApp', 'v1/users', 'visibleApps', 'userId', 'appId', 'allAppsVisible'],
+  ["BetaGroupBetaTester", "v1/betaGroups", "betaTesters", "betaGroupId", "betaTesterId"],
+  ["BetaGroupBuild", "v1/betaGroups", "builds", "betaGroupId", "buildId", "hasAccessToAllBuilds"],
+  ["BuildIndividualTester", "v1/builds", "individualTesters", "buildId", "betaTesterId"],
+  [
+    "AppCustomProductPageLocalizationSearchKeyword",
+    "v1/appCustomProductPageLocalizations",
+    "searchKeywords",
+    "appCustomProductPageLocalizationId",
+    "appKeywordId",
+  ],
+  [
+    "AppStoreVersionLocalizationSearchKeyword",
+    "v1/appStoreVersionLocalizations",
+    "searchKeywords",
+    "appStoreVersionLocalizationId",
+    "appKeywordId",
+  ],
+  [
+    "GameCenterAppVersionCompatibilityVersion",
+    "v1/gameCenterAppVersions",
+    "compatibilityVersions",
+    "gameCenterAppVersionId",
+    "compatibilityVersionId",
+  ],
+  [
+    "GameCenterLeaderboardSetGameCenterLeaderboard",
+    "v2/gameCenterLeaderboardSets",
+    "gameCenterLeaderboards",
+    "gameCenterLeaderboardSetId",
+    "gameCenterLeaderboardId",
+  ],
+  [
+    "SubscriptionRetentionMessageOffer",
+    "v1/subscriptions",
+    "retentionMessageOffers",
+    "subscriptionId",
+    "retentionOfferId",
+  ],
+  ["UserVisibleApp", "v1/users", "visibleApps", "userId", "appId", "allAppsVisible"],
 ];
 
 export function relationships(spec) {
   const edges = memberships.map(([name, collection, relation, parent, member, automatic]) => {
     const path = `/${collection}/{id}`;
-    const parentType = collection.split('/')[1];
+    const parentType = collection.split("/")[1];
     const route = spec.paths[`${path}/relationships/${relation}`];
     const endpoints = [route.get, route.post, route.delete];
     if (automatic) endpoints.push(spec.paths[path].get);
-    const operations = endpoints.map(operation => {
+    const operations = endpoints.map((operation) => {
       assert(operation.operationId && !operation.deprecated, name);
       return operation.operationId;
     });
     const [list, add, remove, getParent] = operations;
-    const document = message => spec.components.schemas[message.content['application/json'].schema.$ref.split('/').pop()];
+    const document = (message) =>
+      spec.components.schemas[message.content["application/json"].schema.$ref.split("/").pop()];
     const response = document(route.get.responses[200]);
-    assert.equal(response.properties.links.$ref, '#/components/schemas/PagedDocumentLinks');
+    assert.equal(response.properties.links.$ref, "#/components/schemas/PagedDocumentLinks");
     const data = response.properties.data;
-    assert.equal(data.type, 'array');
+    assert.equal(data.type, "array");
     const [type] = data.items.properties.type.enum;
     assert.deepEqual(data.items.properties.type.enum, [type]);
     for (const operation of [route.post, route.delete]) {
       assert.deepEqual(document(operation.requestBody).properties.data, data, name);
     }
 
-    const guard = automatic ? `  const { data } = yield* client.call('${getParent}', {
+    const guard = automatic
+      ? `  const { data } = yield* client.call('${getParent}', {
     path: { id: ${parent} }, query: { 'fields[${parentType}]': ['${automatic}'] },
   });
   if (data?.type !== '${parentType}' || data.id !== ${parent} || data.attributes?.${automatic} !== false) {
     return yield* fail('${name} requires an explicit membership list (${automatic} must be false)');
   }
-` : '';
+`
+      : "";
     const source = `import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
@@ -126,9 +159,30 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
   });
   return [
     ...edges,
-    assignment(spec, 'AppStoreVersionBuild', 'appStoreVersions', 'build', 'appStoreVersionId', 'buildId'),
-    assignment(spec, 'AppStoreVersionAppClipDefaultExperience', 'appStoreVersions', 'appClipDefaultExperience', 'appStoreVersionId', 'appClipDefaultExperienceId'),
-    assignment(spec, 'SubscriptionRetentionMessage', 'subscriptions', 'retentionMessage', 'subscriptionId', 'retentionMessageId'),
+    assignment(
+      spec,
+      "AppStoreVersionBuild",
+      "appStoreVersions",
+      "build",
+      "appStoreVersionId",
+      "buildId",
+    ),
+    assignment(
+      spec,
+      "AppStoreVersionAppClipDefaultExperience",
+      "appStoreVersions",
+      "appClipDefaultExperience",
+      "appStoreVersionId",
+      "appClipDefaultExperienceId",
+    ),
+    assignment(
+      spec,
+      "SubscriptionRetentionMessage",
+      "subscriptions",
+      "retentionMessage",
+      "subscriptionId",
+      "retentionMessageId",
+    ),
   ];
 }
 
@@ -136,10 +190,12 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
 // that slot, not the identity. These schemas do not promise a DELETE or null PATCH.
 function assignment(spec, name, collection, relation, parent, target) {
   const route = spec.paths[`/v1/${collection}/{id}/relationships/${relation}`];
-  const data = message => spec.components.schemas[message.content['application/json'].schema.$ref.split('/').pop()].properties.data;
+  const data = (message) =>
+    spec.components.schemas[message.content["application/json"].schema.$ref.split("/").pop()]
+      .properties.data;
   const linkage = data(route.patch.requestBody);
   assert.deepEqual(linkage, data(route.get.responses[200]));
-  assert.equal(linkage.type, 'object');
+  assert.equal(linkage.type, "object");
   const [type] = linkage.properties.type.enum;
   const operations = [route.get.operationId, route.patch.operationId];
   const source = `import { Unowned } from 'alchemy/AdoptPolicy';
