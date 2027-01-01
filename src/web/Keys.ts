@@ -3,6 +3,15 @@ import type { Portal } from "./Portal.js";
 
 export type KeyKind = "apnsKey" | "signInKey" | "apiKey";
 
+type ApnsKeyProps = { kind: "apnsKey"; name: string } & (
+  | { bundleIds?: never; environment?: never }
+  | { bundleIds: readonly string[]; environment: "production" | "sandbox" }
+);
+
+export type DeveloperKeyProps =
+  | ApnsKeyProps
+  | { kind: "signInKey"; name: string; bundleId: string };
+
 export interface KeyRecord {
   id: string;
   name: string;
@@ -230,42 +239,118 @@ function developerService(portal: Portal, kind: keyof typeof services) {
   return services[kind];
 }
 
-export async function developerKeyDetail(portal: Portal, kind: keyof typeof services, id: string) {
-  const serviceId = developerService(portal, kind);
+export function apnsScope(props: ApnsKeyProps) {
+  const { bundleIds, environment } = props;
+  if ("bundleId" in props || "scope" in props)
+    throw new WebFailure("Use bundleIds and environment together for topic-specific APNs keys.");
+  if (bundleIds === undefined && environment === undefined)
+    return { scope: "team", environment: "all" } as const;
+  if (
+    !Array.isArray(bundleIds) ||
+    !bundleIds.length ||
+    (environment !== "production" && environment !== "sandbox")
+  )
+    throw new WebFailure(
+      "Topic-specific APNs keys require bundleIds and a production or sandbox environment.",
+    );
+  for (const id of bundleIds) {
+    if (typeof id !== "string" || !/^[A-Za-z0-9]{1,32}$/.test(id))
+      throw new WebFailure(
+        "Expected opaque APNs bundle resource IDs, not reverse-DNS identifiers.",
+      );
+  }
+  return {
+    scope: "topic",
+    environment: environment === "production" ? "prod" : "sandbox",
+    bundleIds: [...new Set<string>(bundleIds)].toSorted(),
+  } as const;
+}
+
+function verifyDeveloperScope(service: Record<string, unknown>, props: DeveloperKeyProps) {
+  const configs = service.configurations;
+  if (props.kind === "signInKey") {
+    if (
+      !Array.isArray(configs) ||
+      configs.length !== 1 ||
+      configs[0]?.type !== "bundle" ||
+      configs[0]?.id !== props.bundleId
+    )
+      throw new WebFailure("Sign in with Apple key does not match the primary bundle.");
+    return;
+  }
+  const expected = apnsScope(props);
+  if (expected.scope === "team") {
+    if (
+      service.scope !== "team" ||
+      service.environment !== "all" ||
+      (configs != null && (!Array.isArray(configs) || configs.length !== 0))
+    )
+      throw new WebFailure("Expected a team-wide APNs key for sandbox and production.");
+    return;
+  }
+  if (
+    service.scope !== "topic" ||
+    service.environment !== expected.environment ||
+    !Array.isArray(configs)
+  )
+    throw new WebFailure("APNs key does not match the requested topic scope and environment.");
+  const ids = new Set<string>();
+  for (const config of configs) {
+    const { type, id } = record(config);
+    if (type !== "bundle" || typeof id !== "string")
+      throw new WebFailure("Unexpected APNs key configuration.");
+    ids.add(id);
+  }
+  if (ids.size !== expected.bundleIds.length || !expected.bundleIds.every((id) => ids.has(id)))
+    throw new WebFailure("APNs key does not match the exact set of bundle resource IDs.");
+}
+
+export async function developerKeyDetail(
+  portal: Portal,
+  target: keyof typeof services | DeveloperKeyProps,
+  id: string,
+) {
+  const serviceId = developerService(portal, typeof target === "string" ? target : target.kind);
   const key = await keyDetail(portal, keyId(id));
   const targets = keyServices(key);
   const service = targets[0];
   if (targets.length !== 1 || !service || service.id !== serviceId)
     throw new WebFailure("Expected a key dedicated to the selected service.");
+  if (typeof target !== "string") verifyDeveloperScope(service, target);
   return { key, service };
 }
 
 export async function downloadDeveloperKey(
   portal: Portal,
-  kind: keyof typeof services,
+  target: keyof typeof services | DeveloperKeyProps,
   id: string,
 ) {
   await keySummaries(portal);
-  const { key } = await developerKeyDetail(portal, kind, id);
+  const { key } = await developerKeyDetail(portal, target, id);
   if (key.canDownload !== true)
     throw new WebFailure("This developer key is not available for download.");
   return text(await portal.downloadKey(id));
 }
 
+function apnsConfiguration(props: ApnsKeyProps) {
+  const access = apnsScope(props);
+  return {
+    scope: access.scope,
+    environment: access.environment,
+    identifiers: access.scope === "topic" ? { bundle: access.bundleIds } : {},
+  };
+}
+
 export async function createDeveloperKey(
   portal: Portal,
-  kind: "apnsKey" | "signInKey",
-  name: string,
-  bundleId?: string,
+  props: DeveloperKeyProps,
 ): Promise<string> {
-  const serviceId = developerService(portal, kind);
-  const keyName = text(name);
-  if (kind === "apnsKey" && bundleId !== undefined)
-    throw new WebFailure("APNs keys are team-scoped.");
+  const serviceId = developerService(portal, props.kind);
+  const keyName = text(props.name);
   const configuration =
-    kind === "apnsKey"
-      ? { isNew: true, serviceId, identifiers: {}, environment: "all", scope: "team" }
-      : { isNew: true, serviceId, identifiers: { bundle: [keyId(bundleId)] } };
+    props.kind === "apnsKey"
+      ? apnsConfiguration(props)
+      : { identifiers: { bundle: [keyId(props.bundleId)] } };
   const existing = await keySummaries(portal);
   if (existing.some((key) => text(key.keyName) === keyName))
     throw new WebFailure("A developer key already has that name.");
@@ -274,7 +359,7 @@ export async function createDeveloperKey(
     const { keys } = portalKeys(
       await portal.legacyJson("/account/auth/key/v2/create", {
         name: keyName,
-        serviceConfigurationsRequests: [configuration],
+        serviceConfigurationsRequests: [{ isNew: true, serviceId, ...configuration }],
       }),
     );
     if (keys.length !== 1) throw new WebFailure("Unexpected created key count.");
@@ -287,18 +372,7 @@ export async function createDeveloperKey(
     );
   }
   try {
-    const detail = await keyDetail(portal, id);
-    const verified = keyServices(detail).some(
-      (service) =>
-        service.id === serviceId &&
-        (kind === "apnsKey" ||
-          (Array.isArray(service.configurations) &&
-            service.configurations.some((value) => {
-              const config = record(value);
-              return config.type === "bundle" && config.id === bundleId;
-            }))),
-    );
-    if (!verified) throw new WebFailure("Configuration mismatch.");
+    await developerKeyDetail(portal, props, id);
   } catch {
     throw new WebFailure(
       `Created key ${id}, but its configuration could not be verified. Inspect it before retrying.`,

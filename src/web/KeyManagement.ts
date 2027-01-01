@@ -1,13 +1,19 @@
 import { teamRoles, WebFailure, type TeamKeyRole, type iris } from "./Iris.js";
 import { createIndividualKey, keyDirectory, saveKey } from "./KeyFiles.js";
-import { createDeveloperKey, developerKeyDetail, downloadDeveloperKey, listKeys } from "./Keys.js";
+import {
+  apnsScope,
+  createDeveloperKey,
+  developerKeyDetail,
+  downloadDeveloperKey,
+  listKeys,
+  type DeveloperKeyProps,
+} from "./Keys.js";
 import type { Portal } from "./Portal.js";
 
 export type KeyProps =
   | { kind: "apiKey"; name: string; role: TeamKeyRole }
   | { kind: "individualApiKey"; userId: string }
-  | { kind: "apnsKey"; name: string }
-  | { kind: "signInKey"; name: string; bundleId: string };
+  | DeveloperKeyProps;
 
 export type KeyApproval = (description: string, signal?: AbortSignal) => Promise<string>;
 
@@ -32,8 +38,12 @@ function describe(props: KeyProps) {
   const name = JSON.stringify(props.name);
   if (props.kind === "apiKey" && teamRoles.includes(props.role))
     return `${name} with ${props.role} access to ALL apps`;
-  if (props.kind === "apnsKey")
+  if (props.kind === "apnsKey") {
+    const access = apnsScope(props);
+    if (access.scope === "topic")
+      return `${name} with ${props.environment} APNs access only to bundle resources ${access.bundleIds.join(", ")}`;
     return `${name} with team-wide APNs access to sandbox and production`;
+  }
   if (
     props.kind === "signInKey" &&
     typeof props.bundleId === "string" &&
@@ -79,32 +89,20 @@ export function keyManagement(
       )
         throw new WebFailure("The existing team key has a different role or app scope.");
     } else {
-      const { service } = await developerKeyDetail(checkPortal(portal), props.kind, match.id);
-      if (props.kind === "signInKey") {
-        const configs = service.configurations;
-        if (
-          !Array.isArray(configs) ||
-          configs.length !== 1 ||
-          configs[0]?.type !== "bundle" ||
-          configs[0]?.id !== props.bundleId
-        )
-          throw new WebFailure("Sign in with Apple key does not match the primary bundle.");
-      } else if (service.scope !== "team" || service.environment !== "all") {
-        throw new WebFailure("Expected a team-wide APNs key for sandbox and production.");
-      }
+      await developerKeyDetail(checkPortal(portal), props, match.id);
     }
     return match.id;
   }
 
   async function download(
-    kind: Exclude<KeyProps["kind"], "individualApiKey">,
+    target: Exclude<KeyProps["kind"], "individualApiKey"> | DeveloperKeyProps,
     id: string,
     directory: string,
   ) {
     await saveKey(directory, id, () =>
-      kind === "apiKey"
+      target === "apiKey"
         ? api.downloadTeamKey(id)
-        : downloadDeveloperKey(checkPortal(portal), kind, id),
+        : downloadDeveloperKey(checkPortal(portal), target, id),
     );
   }
 
@@ -137,17 +135,12 @@ export function keyManagement(
         );
       }
     } else {
-      id = await createDeveloperKey(
-        checkPortal(portal),
-        props.kind,
-        props.name,
-        props.kind === "signInKey" ? props.bundleId : undefined,
-      );
+      id = await createDeveloperKey(checkPortal(portal), props);
     }
     try {
       if ((await find(props)) !== id)
         throw new WebFailure("Could not confirm the new key's identity and access.");
-      await download(props.kind, id, directory);
+      await download(props.kind === "apiKey" ? "apiKey" : props, id, directory);
     } catch (error) {
       const reason =
         error instanceof WebFailure ? error.message : "Could not save the private key.";

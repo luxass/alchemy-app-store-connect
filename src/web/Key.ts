@@ -28,6 +28,13 @@ export type Key = Resource<
 >;
 export const Key = Resource<Key>("AppStoreConnect.Web.Key", { defaultRemovalPolicy: "retain" });
 
+// Topic order is not part of the APNs access grant.
+function comparableKey(props: KeyProps) {
+  return props.kind === "apnsKey" && Array.isArray(props.bundleIds)
+    ? { ...props, bundleIds: [...new Set<string>(props.bundleIds)].toSorted() }
+    : props;
+}
+
 const fail = (message: string) => Effect.fail(new AppleWebError({ message }));
 
 export const KeyProvider = () =>
@@ -54,7 +61,7 @@ export const KeyProvider = () =>
           output.kind !== scope.kind
         )
           return fail("Apple key provider, team or kind changed.");
-        if (olds && !isDeepStrictEqual(olds, news))
+        if (olds && !isDeepStrictEqual(comparableKey(olds), comparableKey(news)))
           return fail(
             "Apple key settings are immutable. Create and verify a separate key before revoking the old one.",
           );

@@ -193,7 +193,22 @@ async function manageKey(
         if (!role) throw new WebFailure("Unsupported team API key role.");
         createdId = await keys.create({ kind: "apiKey", name, role });
       } else if (kind === "apns") {
-        createdId = await keys.create({ kind: "apnsKey", name });
+        const scope = (await ask("APNs scope (team or topic): ")).toLowerCase();
+        if (scope === "team") {
+          createdId = await keys.create({ kind: "apnsKey", name });
+        } else if (scope === "topic") {
+          const bundleIds = (await ask("Opaque bundle resource IDs (comma-separated): "))
+            .split(",")
+            .map((id) => id.trim());
+          const environment = (
+            await ask("APNs environment (production or sandbox): ")
+          ).toLowerCase();
+          if (environment !== "production" && environment !== "sandbox")
+            throw new WebFailure("Expected production or sandbox.");
+          createdId = await keys.create({ kind: "apnsKey", name, bundleIds, environment });
+        } else {
+          throw new WebFailure("Expected team or topic for the APNs scope.");
+        }
       } else {
         createdId = await keys.create({
           kind: "signInKey",

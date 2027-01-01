@@ -329,12 +329,26 @@ export default Alchemy.Stack(
 );
 ```
 
-| Kind               | Other inputs       | Access                                              |
-| ------------------ | ------------------ | --------------------------------------------------- |
-| `apnsKey`          | `name`             | Team-wide APNs, sandbox and production              |
-| `signInKey`        | `name`, `bundleId` | One primary app. Use its opaque bundle resource ID. |
-| `apiKey`           | `name`, `role`     | Team API key with the selected role on **all apps** |
-| `individualApiKey` | `userId`           | Your own App Store Connect user UUID                |
+| Kind               | Other inputs                       | Access                                              |
+| ------------------ | ---------------------------------- | --------------------------------------------------- |
+| `apnsKey`          | `name`                             | Team-wide APNs, sandbox and production              |
+| `apnsKey`          | `name`, `bundleIds`, `environment` | Only the listed apps in `sandbox` or `production`   |
+| `signInKey`        | `name`, `bundleId`                 | One primary app. Use its opaque bundle resource ID. |
+| `apiKey`           | `name`, `role`                     | Team API key with the selected role on **all apps** |
+| `individualApiKey` | `userId`                           | Your own App Store Connect user UUID                |
+
+For a topic-specific APNs key, use `yield* Web.Key("Push", sandboxPush)` with these inputs:
+
+```ts
+const sandboxPush = {
+  kind: "apnsKey",
+  name: "Example Sandbox Push",
+  bundleIds: ["ABC123DE45", "FGH678IJ90"],
+  environment: "sandbox",
+} as const;
+```
+
+Use one or more opaque bundle resource IDs, not identifiers such as `com.example.app`. Supply both `bundleIds` and `environment`. Omit both only for team-wide access. For adoption and creation, the portal scope, environment and exact set of bundle IDs must match. Order and duplicate IDs do not affect this comparison. If verification fails after creation, the login process does not download the private key.
 
 Start with a read-only plan. Use a unique name. For an existing match, review the scope and use explicit adoption. Adoption does not prove that you have the private file.
 
@@ -352,6 +366,8 @@ Apple allows one download for team, APNs and Sign in with Apple keys. The login 
 Changing a key's scope or replacing a missing key requires manual review. Removing it from the stack retains it. Revoke a key only after migrating its consumers.
 
 #### Key metadata and interactive commands
+
+In `apple-web create-apns-key`, choose `team` for all apps in both environments. For a topic-specific key, choose `topic`, enter comma-separated bundle resource IDs, then select `sandbox` or `production`. Review the access shown before you type `CREATE`.
 
 `Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys("apiKey")`, `client.listKeys("apnsKey")` or `client.listKeys("signInKey")`. Use `Web.Key.lookup({ kind: "individualApiKey", userId })` for your individual key.
 
