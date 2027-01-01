@@ -1,6 +1,6 @@
 # @luxass/alchemy-app-store-connect
 
-**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. The optional web provider is experimental.
+**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. Apple Account sign-in and the private Apple endpoints are experimental.
 
 ```sh
 pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2.1
@@ -8,11 +8,11 @@ pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2
 
 The Alchemy CLI also requires a compatible platform runtime. The standalone web preview below runs the planner directly from the repository checkout.
 
-The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
+Public API resources use a signed token. Only [Apple Account resources](#apple-account-resources) need an interactive sign-in or a saved session.
 
 ## Alchemy provider
 
-Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). Set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
+Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). For public API resources, set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
 
 - `App.lookup({ bundleId })` references an existing app without taking ownership. Adopt an app to manage its metadata. The public API cannot create or delete apps.
 - `BundleId` registers a bundle identifier. Only the name can change in place.
@@ -132,7 +132,45 @@ For an individual API key, set `type` to `individual` and omit `issuerId`.
 
 For operations that offer both JSON and CSV, pass `'text/csv'` as the third argument to `call` to request CSV instead of JSON. The client returns CSV as a string and gzip downloads as `Uint8Array`.
 
-## Optional web support
+## Apple Account resources
+
+`Apple.providers()` registers both the public and private resources. The provider does not open Chrome or start a socket for native sign-in. It asks for public API credentials only when you use a public API resource. You can create your first team API key without an existing key.
+
+For private operations on macOS or Linux, set `APPLE_ACCOUNT` to your Apple Account email and `APPLE_PROVIDER_ID` to the numeric App Store Connect provider ID. For Developer Portal resources, also set `APPLE_TEAM_ID` to the ten-character team ID. Alternatively, configure the `AppStoreConnect` connection in your Alchemy profile. Keep passwords and verification codes out of your stack.
+
+On the first private request, Alchemy prompts for your password and, if required, a trusted-device code. The provider checks the account and provider before reusing a session. It stores session cookies, not the password or verification code, in `~/.alchemy-apple-native` for reuse for up to 24 hours. The files are owner-only (0600), **not encrypted**. Treat them as credentials. With the account and provider environment variables set, run `apple-web native-logout` to remove that local session. This does not sign out other devices.
+
+### Create a signing key
+
+In the stack body, pass the opaque resource ID of the primary bundle configured for Sign in with Apple:
+
+```ts
+const signIn =
+  yield *
+  Apple.SignInKey("SignIn", {
+    name: "My App Sign In",
+    bundleId: bundle.id,
+    privateKey: Apple.PrivateKey.file({ directory: "~/.apple/keys" }),
+  });
+
+return { keyId: signIn.id };
+```
+
+Review the creation prompt before you confirm. Use a private directory outside Git. The provider creates missing directories with mode 0700. It never overwrites an existing file.
+
+| Resource                           | Who generates the key pair? | Local file        |
+| ---------------------------------- | --------------------------- | ----------------- |
+| `Apple.SignInKey`, `Apple.ApnsKey` | Apple Developer Portal      | `AuthKey_<ID>.p8` |
+| `Apple.TeamApiKey`                 | App Store Connect           | `AuthKey_<ID>.p8` |
+| `Apple.IndividualApiKey`           | Your machine                | `ApiKey_<ID>.p8`  |
+
+For Apple-generated keys, the provider checks the new ID and access settings, then downloads the private key once. For individual keys, it saves the private key before registering the public key. Back up the file securely. Alchemy tracks the ID and local path, never the private bytes. Plans and adoption do not download keys. If a managed file goes missing, restore it from backup. The provider does not silently replace the key. If creation or download fails, inspect Apple and any private `.pending` file before retrying.
+
+Use `Apple.AppRegistration` to create an app and `Apple.App` to manage public metadata. To allow private writes other than key creation, pass an explicit account, for example `Apple.providers({ login: { account: "dev@example.com", providerId: 12345, teamId: "ABCDE12345", permissions: { createApps: true } } })`. Other permissions are `createIdentifiers`, `addAssignments` and `replaceDomains`. Domain replacement also requires confirmation. Deployment cannot accept agreements, revoke keys or delete Website Push IDs.
+
+## Browser fallback and standalone commands
+
+If Apple requires SMS or another unsupported challenge, use the browser flow below. With no explicit native account, `Apple.providers()` uses an existing `APPLE_WEB_SOCKET` when set. Browser sessions prompt for the private directory in the login terminal instead of accepting a destination from the stack. Omit `privateKey` in this mode.
 
 The `/web` entry point uses unofficial App Store Connect endpoints. Apple can change them without notice. The web provider does not use a JWT, and the public provider never falls back to a browser session.
 
@@ -337,7 +375,7 @@ Use nonempty lists. Each return URL must use HTTPS and match a listed host exact
 
 Apple replaces the capability configuration. The provider checks its revision before writing and verifies the result. Do not edit the same Services ID concurrently. If verification fails, inspect the portal before retrying. Removing the resource from the stack retains the configuration.
 
-### Signing keys
+### Signing keys with browser login
 
 Use `Web.Key` to declare a signing key. Alchemy tracks its ID, kind, provider and, for Developer portal keys, team. A plan, lookup or adoption reads metadata only. The private key never enters the stack, its outputs or the session socket.
 

@@ -1,5 +1,5 @@
 import { teamRoles, WebFailure, type TeamKeyRole, type iris } from "./Iris.js";
-import { createIndividualKey, keyDirectory, saveKey } from "./KeyFiles.js";
+import { createIndividualKey, keyDirectory, normalizeKeyDirectory, saveKey } from "./KeyFiles.js";
 import {
   apnsScope,
   createDeveloperKey,
@@ -10,12 +10,17 @@ import {
 } from "./Keys.js";
 import type { Portal } from "./Portal.js";
 
-export type KeyProps =
+export type KeyProps = (
   | { kind: "apiKey"; name: string; role: TeamKeyRole }
   | { kind: "individualApiKey"; userId: string }
-  | DeveloperKeyProps;
+  | DeveloperKeyProps
+) & { privateKey?: { directory: string; type: "file" } };
 
-export type KeyApproval = (description: string, signal?: AbortSignal) => Promise<string>;
+export type KeyApproval = (
+  description: string,
+  signal?: AbortSignal,
+  destination?: string,
+) => Promise<string>;
 
 function describe(props: KeyProps) {
   if (props.kind === "individualApiKey") {
@@ -58,7 +63,7 @@ function checkPortal(portal?: Portal) {
   return portal;
 }
 
-// This runs in the login process. Lookup and adoption never call a download endpoint.
+// Lookup and adoption never call a download endpoint.
 export function keyManagement(
   api: ReturnType<typeof iris>,
   portal?: Portal,
@@ -118,7 +123,17 @@ export function keyManagement(
       );
     if (await find(props))
       throw new WebFailure("Key already exists. Review the plan and adopt it explicitly.");
-    const directory = await keyDirectory(await approve(description, signal));
+    let destination: string | undefined;
+    if (props.privateKey !== undefined) {
+      if (props.privateKey?.type !== "file")
+        throw new WebFailure("Invalid private key destination.");
+      destination = normalizeKeyDirectory(props.privateKey.directory);
+    }
+    const approved = normalizeKeyDirectory(await approve(description, signal, destination));
+    signal?.throwIfAborted();
+    if (destination !== undefined && approved !== destination)
+      throw new WebFailure("Approved private key directory differs from the declared destination.");
+    const directory = await keyDirectory(approved, { create: destination !== undefined });
     signal?.throwIfAborted();
     attempted.add(operation);
     if (props.kind === "individualApiKey") return createIndividualKey(api, props.userId, directory);

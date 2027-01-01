@@ -26,6 +26,7 @@ import {
 import { keyDirectory } from "./KeyFiles.js";
 import { keyManagement, type KeyApproval } from "./KeyManagement.js";
 import { revokeDeveloperKey } from "./Keys.js";
+import { withNativeSession } from "./NativeSessionStore.js";
 import { webOperations } from "./Operations.js";
 import { developerPortal, developerTeams, type Portal } from "./Portal.js";
 import { clearSavedProfile, openSavedProfile, profileStatus } from "./Profile.js";
@@ -33,7 +34,7 @@ import { webClient, type AppleWebError } from "./Session.js";
 import { websitePushApi } from "./WebsitePushApi.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
-       apple-web status | logout
+       apple-web status | logout | native-logout
        apple-web app-transfer-status
        apple-web agreements-status | download-agreement | accept-agreements
        apple-web business-agreements | accept-business-agreement
@@ -121,6 +122,11 @@ async function serve(
       }
       const message = JSON.parse(body);
       checkAccount(account, webAccount(message.account));
+      if (
+        message.operation?.operation === "createKey" &&
+        message.operation.props?.privateKey !== undefined
+      )
+        throw new WebFailure("A socket request cannot select a private key directory.");
       const task = queue.then(async () => {
         if (res.destroyed || signal.aborted) return;
         const disconnected = new AbortController();
@@ -354,6 +360,17 @@ async function main(args: string[]) {
   if (command === "status" && !flags.length) {
     console.log(await profileStatus());
     console.log("Use apple-web check with a running login to verify Apple access.");
+    return;
+  }
+  if (command === "native-logout" && !flags.length) {
+    const account = webAccount({
+      account: process.env.APPLE_ACCOUNT,
+      providerId: Number(process.env.APPLE_PROVIDER_ID),
+    });
+    await withNativeSession(account, (cache) => cache.clear());
+    console.log(
+      "Removed the local Apple session for this account and provider. This does not revoke sessions at Apple.",
+    );
     return;
   }
   const persist = flags.includes("--persist");

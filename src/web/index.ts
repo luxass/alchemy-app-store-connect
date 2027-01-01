@@ -1,16 +1,19 @@
 import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
+import { Interaction } from "alchemy/Interaction";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Config, Effect, Layer } from "effect";
+import { Config, Effect, Layer, Option } from "effect";
 
 import { AppGroup, AppGroupProvider } from "./AppGroup.js";
+import { appleProfile, applePrompts, registerAppleAuth } from "./AppleAuth.js";
 import { BundleIdAssignment, BundleIdAssignmentProvider } from "./BundleIdAssignment.js";
 import { ICloudContainer, ICloudContainerProvider } from "./ICloudContainer.js";
 import type { AppProps, AppRecord } from "./Iris.js";
 import { Key, KeyProvider } from "./Key.js";
 import type { KeyKind } from "./Keys.js";
+import { nativeOperations, type NativeOptions } from "./NativeSession.js";
 import { ServiceId, ServiceIdProvider } from "./ServiceId.js";
 import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.js";
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./Session.js";
@@ -187,6 +190,36 @@ export function providers(options?: WebOptions) {
     options === undefined
       ? Layer.effect(AppleWebApi, configuredWebClient).pipe(Layer.orDie)
       : Layer.succeed(AppleWebApi, webClient(options));
+  return resourceProviders(session);
+}
+
+export function integratedProviders(options?: NativeOptions) {
+  const session = Effect.gen(function* () {
+    const interaction = Option.getOrUndefined(yield* Effect.serviceOption(Interaction));
+    const socket = yield* Config.String("APPLE_WEB_SOCKET").pipe(Config.withDefault(""));
+    if (!options && socket) {
+      yield* registerAppleAuth;
+      return yield* configuredWebClient;
+    }
+    const email = yield* Config.String("APPLE_ACCOUNT").pipe(Config.withDefault(""));
+    let selected: NativeOptions | undefined = options;
+    if (!selected && !email) {
+      selected = yield* appleProfile;
+    } else {
+      yield* registerAppleAuth;
+      if (!selected) {
+        const providerId = yield* Config.Int("APPLE_PROVIDER_ID");
+        const teamId = yield* Config.String("APPLE_TEAM_ID").pipe(Config.withDefault(""));
+        selected = { account: email, providerId, teamId: teamId || undefined };
+      }
+    }
+    if (!selected) return webClient({ account: "", providerId: 0 });
+    return webClient(selected, nativeOperations(selected, applePrompts(interaction)));
+  });
+  return resourceProviders(Layer.effect(AppleWebApi, session).pipe(Layer.orDie));
+}
+
+function resourceProviders(session: Layer.Layer<AppleWebApi>) {
   return Layer.effect(
     Providers,
     Provider.collection([

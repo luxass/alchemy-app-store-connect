@@ -1,4 +1,28 @@
-export { providers, Providers } from "./Providers.js";
+export { providers, Providers, type AppleProviderOptions } from "./Providers.js";
+export {
+  ApnsKey,
+  SignInKey,
+  TeamApiKey,
+  IndividualApiKey,
+  PrivateKey,
+  type ApnsKeyProps,
+  type SignInKeyProps,
+  type TeamApiKeyProps,
+  type IndividualApiKeyProps,
+} from "./web/Key.js";
+export {
+  App as AppRegistration,
+  AppGroup,
+  ServiceId,
+  ServiceIdDomains,
+  ICloudContainer,
+  WebsitePushId,
+  BundleIdAssignment,
+  Agreements,
+  BusinessAgreements,
+  AppTransfer,
+} from "./web/index.js";
+export type { NativeOptions } from "./web/NativeSession.js";
 export {
   uploadAsset,
   assetStatus,

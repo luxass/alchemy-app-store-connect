@@ -18,6 +18,7 @@ import type {
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from "./Iris.js";
 import type { KeyProps } from "./KeyManagement.js";
 import type { KeyKind, KeyRecord } from "./Keys.js";
+import type { nativeOperations } from "./NativeSession.js";
 import type { WebRequest, WebResult } from "./Operations.js";
 import type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
 
@@ -90,10 +91,19 @@ function send<T extends WebResult>(
   });
 }
 
-export function webClient(options: WebOptions) {
+export function webClient(options: WebOptions, native?: ReturnType<typeof nativeOperations>) {
   const run = <T extends WebResult>(operation: WebRequest) =>
     Effect.tryPromise({
       try: async (signal) => {
+        if (native) return (await native(operation, signal)) as T;
+        if (!options.providerId)
+          throw new WebFailure(
+            "Configure an AppStoreConnect profile or set APPLE_ACCOUNT and APPLE_PROVIDER_ID for private Apple resources.",
+          );
+        if (operation.operation === "createKey" && operation.props.privateKey !== undefined)
+          throw new WebFailure(
+            "Use native login for a declared key directory. Browser login prompts for the directory separately.",
+          );
         const socket = await verifySocket(options.socket ?? process.env.APPLE_WEB_SOCKET);
         return send<T>(socket, options, operation, signal);
       },
@@ -102,7 +112,9 @@ export function webClient(options: WebOptions) {
           message:
             error instanceof WebFailure
               ? error.message
-              : "Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.",
+              : native
+                ? "Native Apple request failed. Check Apple before retrying a write."
+                : "Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.",
         }),
     });
   const listBundleIds = () => run<BundleRecord[]>({ operation: "listBundleIds" });

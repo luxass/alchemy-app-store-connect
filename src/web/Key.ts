@@ -2,11 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 
 import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
+import type { PropsInput } from "alchemy/Input";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 
 import type { Providers } from "./index.js";
+import { normalizeKeyDirectory, verifyKeyFile } from "./KeyFiles.js";
 import type { KeyProps } from "./KeyManagement.js";
 import { AppleWebApi, AppleWebError } from "./Session.js";
 
@@ -15,9 +17,11 @@ export interface KeyAttributes {
   kind: KeyProps["kind"];
   providerId: number;
   teamId?: string;
+  /** Only present for a file created by this resource, never for an adopted key. */
+  privateKeyPath?: string;
 }
 
-/** Retained Apple signing key. Only the login process handles the one-time private file. */
+/** Retained Apple signing key. Only the authenticated transport handles the one-time private file. */
 export type Key = Resource<
   "AppStoreConnect.Web.Key",
   KeyProps,
@@ -28,6 +32,38 @@ export type Key = Resource<
 >;
 export const Key = Resource<Key>("AppStoreConnect.Web.Key", { defaultRemovalPolicy: "retain" });
 
+export const PrivateKey = {
+  file({ directory }: { directory: string }) {
+    return { type: "file" as const, directory: normalizeKeyDirectory(directory) };
+  },
+};
+
+// Distribute before omitting kind to preserve the APNs environment/topic pairing.
+type KeyInputs<Kind extends KeyProps["kind"], Props = KeyProps> = Props extends { kind: Kind }
+  ? PropsInput<Omit<Props, "kind">>
+  : never;
+
+export type ApnsKeyProps = KeyInputs<"apnsKey">;
+export type SignInKeyProps = KeyInputs<"signInKey">;
+export type TeamApiKeyProps = KeyInputs<"apiKey">;
+export type IndividualApiKeyProps = KeyInputs<"individualApiKey">;
+
+export const ApnsKey = Effect.fn(function* (id: string, props: ApnsKeyProps) {
+  return yield* Key(id, { ...props, kind: "apnsKey" });
+});
+
+export const SignInKey = Effect.fn(function* (id: string, props: SignInKeyProps) {
+  return yield* Key(id, { ...props, kind: "signInKey" });
+});
+
+export const TeamApiKey = Effect.fn(function* (id: string, props: TeamApiKeyProps) {
+  return yield* Key(id, { ...props, kind: "apiKey" });
+});
+
+export const IndividualApiKey = Effect.fn(function* (id: string, props: IndividualApiKeyProps) {
+  return yield* Key(id, { ...props, kind: "individualApiKey" });
+});
+
 // Topic order is not part of the APNs access grant.
 function comparableKey(props: KeyProps) {
   return props.kind === "apnsKey" && Array.isArray(props.bundleIds)
@@ -36,6 +72,18 @@ function comparableKey(props: KeyProps) {
 }
 
 const fail = (message: string) => Effect.fail(new AppleWebError({ message }));
+
+function checkPrivateKeyFile(props: KeyProps, id: string) {
+  const destination = props.privateKey;
+  if (destination?.type !== "file") return fail("Missing managed private key destination.");
+  return Effect.tryPromise({
+    try: () => verifyKeyFile(destination.directory, id, props.kind === "individualApiKey"),
+    catch: () =>
+      new AppleWebError({
+        message: `Managed private key file for ${id} is missing or unsafe. Check permissions or restore it from backup. Do not reissue the key.`,
+      }),
+  });
+}
 
 export const KeyProvider = () =>
   Provider.effect(
@@ -65,6 +113,12 @@ export const KeyProvider = () =>
           return fail(
             "Apple key settings are immutable. Create and verify a separate key before revoking the old one.",
           );
+        if (output.privateKeyPath !== undefined)
+          return Effect.flatMap(checkPrivateKeyFile(news, output.id), (path) =>
+            path === output.privateKeyPath
+              ? Effect.void
+              : fail("Managed private key destination changed."),
+          );
         return Effect.void;
       }
       return {
@@ -79,7 +133,7 @@ export const KeyProvider = () =>
             return yield* fail(
               "Managed key is missing, revoked or has a different Apple ID. Inspect it before rotating.",
             );
-          return live;
+          return output;
         }),
         diff: Effect.fn(function* ({ news, olds, output }) {
           if (!output || !isResolved(news)) return undefined;
@@ -92,7 +146,10 @@ export const KeyProvider = () =>
             return output;
           }
           const id = yield* client.createKey(news);
-          return { id, ...identity(news) };
+          const attributes = { id, ...identity(news) };
+          if (!news.privateKey) return attributes;
+          const privateKeyPath = yield* checkPrivateKeyFile(news, id);
+          return { ...attributes, privateKeyPath };
         }),
         delete: () =>
           fail(

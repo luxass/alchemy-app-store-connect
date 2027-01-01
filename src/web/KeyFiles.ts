@@ -1,15 +1,42 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { access, constants, link, lstat, open, realpath, unlink } from "node:fs/promises";
+import { access, constants, link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { WebFailure, type iris } from "./Iris.js";
 
-// Only the interactive browser process knows the directory. Neither the caller nor
-// a project running on the session socket can choose a destination for key bytes.
-export async function keyDirectory(input: string) {
-  if (!isAbsolute(input))
+export function normalizeKeyDirectory(input: string) {
+  if (typeof input !== "string" || /\p{Cc}/u.test(input))
+    throw new WebFailure("Invalid private key directory.");
+  const path = input === "~" || input.startsWith("~/") ? join(homedir(), input.slice(1)) : input;
+  if (!isAbsolute(path))
     throw new WebFailure("Enter the absolute path to the private key directory.");
-  const path = resolve(input);
+  return resolve(path);
+}
+
+async function inspectPath(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw new WebFailure("Cannot verify the private key directory.");
+    return undefined;
+  });
+}
+
+export async function keyDirectory(input: string, { create = false } = {}): Promise<string> {
+  const path = normalizeKeyDirectory(input);
+  const ancestors = [path];
+  for (let parent = path; parent !== dirname(parent); parent = dirname(parent)) {
+    ancestors.push(dirname(parent));
+  }
+  for (const parent of ancestors.toReversed()) {
+    const entry = await inspectPath(parent);
+    if (entry && !entry.isDirectory()) throw new WebFailure("Use a directory without symlinks.");
+    if (await inspectPath(join(parent, ".git")))
+      throw new WebFailure("Choose a private key directory outside a Git working tree.");
+  }
+  if (create) {
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    return keyDirectory(path);
+  }
   const info = await lstat(path).catch(() => null);
   if (
     !info ||
@@ -22,18 +49,30 @@ export async function keyDirectory(input: string) {
       "Use an existing absolute directory you own with mode 0700, without symlinks.",
     );
   }
-  for (let parent = path; parent !== dirname(parent); parent = dirname(parent)) {
-    const git = await lstat(join(parent, ".git")).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT")
-        throw new WebFailure("Cannot verify the private directory is outside Git.");
-      return null;
-    });
-    if (git) throw new WebFailure("Choose a private key directory outside a Git working tree.");
-  }
   await access(path, constants.W_OK | constants.X_OK).catch(() => {
     throw new WebFailure("The private key directory is not writable.");
   });
   return path;
+}
+
+function keyFilePath(directory: string, id: string, individual: boolean) {
+  if (!/^[a-zA-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid key ID.");
+  return join(directory, `${individual ? "ApiKey" : "AuthKey"}_${id}.p8`);
+}
+
+// Resource refresh checks metadata only. Never read private bytes into the stack.
+export async function verifyKeyFile(directory: string, id: string, individual: boolean) {
+  const file = keyFilePath(await keyDirectory(directory), id, individual);
+  const info = await inspectPath(file);
+  if (
+    !info?.isFile() ||
+    info.uid !== process.getuid?.() ||
+    (info.mode & 0o777) !== 0o600 ||
+    info.size === 0 ||
+    info.nlink !== 1
+  )
+    throw new WebFailure("Missing or unsafe private key file.");
+  return file;
 }
 
 // A failed validation or interrupted write must not discard a one-time response.
@@ -44,8 +83,8 @@ export async function saveKey(
   load: () => string | Promise<string>,
   individual = false,
 ) {
-  if (!/^[a-zA-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid key ID.");
-  const file = join(await keyDirectory(directory), `${individual ? "ApiKey" : "AuthKey"}_${id}.p8`);
+  const path = await keyDirectory(directory);
+  const file = keyFilePath(path, id, individual);
   const pending = file + ".pending";
   const exists = await lstat(file).then(
     () => true,
@@ -73,7 +112,7 @@ export async function saveKey(
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
       throw new WebFailure("Expected a P-256 private key.");
     await link(pending, file);
-    const parent = await open(directory, "r");
+    const parent = await open(path, "r");
     try {
       await parent.sync();
       await unlink(pending);
