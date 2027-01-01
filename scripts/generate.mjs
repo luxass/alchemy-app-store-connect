@@ -259,4 +259,10 @@ write("Routes.ts", [
 ]);
 write("Assets.ts", uploadBindings(spec));
 generateResources(spec, routes);
+
+// Apply the same formatting rules as pnpm fmt, including the client table exclusions.
+execFileSync("pnpm", ["exec", "oxfmt", "--write", "src/generated"], {
+  cwd: new URL("../", import.meta.url),
+  stdio: "inherit",
+});
 console.log(spec.info.version, routes.size, "operations,", Object.keys(schemas).length, "schemas");
