@@ -1,0 +1,26 @@
+ignoreScripts: true
+minimumReleaseAge: 7200
+trustPolicy: no-downgrade
+catalogMode: prefer
+strictDepBuilds: true
+blockExoticSubdeps: true
+
+catalogs:
+  dev:
+    oxfmt: 0.75.0
+    oxlint: 1.90.0
+    oxlint-tsgolint: 7.0.2005
+    tsdown: 0.23.13
+    typescript: 7.1.2
+    vitest: 5.1.2
+
+  runtime:
+    alchemy: 2.0.0-beta.88
+    effect: 4.2.1
+
+  peer:
+    alchemy: 2.0.0-beta.88
+    effect: "~4.2.0"
+
+  types:
+    "@types/node": 24.10.1

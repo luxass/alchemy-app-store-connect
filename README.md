@@ -3,19 +3,21 @@
 The public App Store Connect client uses Effect and Node.js 24 or later. It does not need an Apple Account session.
 
 ```ts
-import { AppleClient } from '@luxass/alchemy-app-store-connect/client';
-import { Effect, Redacted } from 'effect';
+import { AppleClient } from "@luxass/alchemy-app-store-connect/client";
+import { Effect, Redacted } from "effect";
 
 const client = new AppleClient({
-  type: 'team',
+  type: "team",
   issuerId,
   keyId,
   privateKey: Redacted.make(privateKeyPem),
 });
 
-const apps = await Effect.runPromise(client.call('apps_getCollection', {
-  query: { 'filter[bundleId]': ['com.example.app'] },
-}));
+const apps = await Effect.runPromise(
+  client.call("apps_getCollection", {
+    query: { "filter[bundleId]": ["com.example.app"] },
+  }),
+);
 ```
 
 For an individual API key, set `type` to `individual` and omit `issuerId`.
@@ -34,5 +36,5 @@ When Apple changes the specification:
 
 1. Run `pnpm generate:update`. It replaces the ignored `openapi.oas.json` and prints the version and checksum without changing the pin or the generated client.
 2. Review the schema changes and the response corrections in `scripts/generate.mjs`. Update the pinned checksum there only after reviewing the file.
-3. Run `pnpm generate ./openapi.oas.json`, then `pnpm build` and `pnpm test`.
+3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
 4. Review the generated diff for changes to operation IDs, required inputs, and response types.
