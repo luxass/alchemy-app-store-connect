@@ -1,17 +1,29 @@
-import { subsetDiffers } from 'alchemy/Util/equal';
-import { Data, Effect } from 'effect';
-import type { AppleHttpError } from './client.js';
+import { subsetDiffers } from "alchemy/Util/equal";
+import { Data, Effect } from "effect";
 
-export class AppleResourceError extends Data.TaggedError('AppleResourceError')<{ message: string }> {}
+import type { AppleHttpError } from "./client.js";
+
+export class AppleResourceError extends Data.TaggedError("AppleResourceError")<{
+  message: string;
+}> {}
 
 export const fail = (message: string) => Effect.fail(new AppleResourceError({ message }));
 
-export const missing = (error: AppleHttpError) => error.status === 404 ? Effect.void : Effect.fail(error);
+export const missing = (error: AppleHttpError) =>
+  error.status === 404 ? Effect.void : Effect.fail(error);
 
-export function validateIdentity(record: { id: string; type: string }, type: string, expectedId?: string) {
-  if (record?.type !== type || typeof record.id !== 'string' || !record.id ||
-    (expectedId !== undefined && expectedId !== record.id)) {
-    return fail('Unexpected Apple identity for ' + type);
+export function validateIdentity(
+  record: { id: string; type: string },
+  type: string,
+  expectedId?: string,
+) {
+  if (
+    record?.type !== type ||
+    typeof record.id !== "string" ||
+    !record.id ||
+    (expectedId !== undefined && expectedId !== record.id)
+  ) {
+    return fail("Unexpected Apple identity for " + type);
   }
   return Effect.void;
 }

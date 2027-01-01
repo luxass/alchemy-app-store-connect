@@ -18,19 +18,21 @@ Resource outputs expose Apple attributes directly. For example, use `bundle.id`,
 ## Public client
 
 ```ts
-import { AppleClient } from '@luxass/alchemy-app-store-connect/client';
-import { Effect, Redacted } from 'effect';
+import { AppleClient } from "@luxass/alchemy-app-store-connect/client";
+import { Effect, Redacted } from "effect";
 
 const client = new AppleClient({
-  type: 'team',
+  type: "team",
   issuerId,
   keyId,
   privateKey: Redacted.make(privateKeyPem),
 });
 
-const apps = await Effect.runPromise(client.call('apps_getCollection', {
-  query: { 'filter[bundleId]': ['com.example.app'] },
-}));
+const apps = await Effect.runPromise(
+  client.call("apps_getCollection", {
+    query: { "filter[bundleId]": ["com.example.app"] },
+  }),
+);
 ```
 
 For an individual API key, set `type` to `individual` and omit `issuerId`.
@@ -43,7 +45,11 @@ For operations that offer both JSON and CSV, pass `'text/csv'` as the third argu
 
 The generated files in `src/generated/` are part of the package source. You do not need the specification to build the package.
 
-1. Download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) and extract `openapi.oas.json` into the repository root.
-2. For a new release, review the schema changes and the response corrections in `scripts/generate.mjs`. Update the SHA-256 checksum for the extracted JSON file.
-3. Run `pnpm generate`, then `pnpm build` and `pnpm test`.
+Run `pnpm generate` to download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) with Node.js, extract the JSON with `unzip` and verify its SHA-256 checksum before generating the client. To work offline, pass a local file: `pnpm generate ./openapi.oas.json`. The same checksum applies.
+
+When Apple changes the specification:
+
+1. Run `pnpm generate:update`. It replaces the ignored `openapi.oas.json` and prints the version and checksum without changing the pin or the generated client.
+2. Review the schema changes and the response corrections in `scripts/generate.mjs`. Update the pinned checksum there only after reviewing the file.
+3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
 4. Review the generated diff for changes to operation IDs, required inputs, and response types.

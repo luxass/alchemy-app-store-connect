@@ -1,20 +1,25 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "module": "NodeNext",
-    "types": [
-      "node"
-    ],
+    "lib": ["ES2024"],
+    "moduleDetection": "force",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowJs": true,
     "strict": true,
-    "skipLibCheck": true,
-    "erasableSyntaxOnly": true,
-    "rewriteRelativeImportExtensions": true,
-    "rootDir": "src",
-    "outDir": "dist",
+    "noUncheckedIndexedAccess": true,
     "declaration": true,
-    "noEmitOnError": true
+    "noEmit": true,
+    "esModuleInterop": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@luxass/alchemy-app-store-connect": ["./src/index.ts"],
+      "@luxass/alchemy-app-store-connect/client": ["./src/client.ts"]
+    },
+    "types": ["node"]
   },
-  "include": [
-    "src"
-  ]
+  "include": ["src", "scripts", "test", "examples", "*.config.ts"],
+  "exclude": ["node_modules", "dist"]
 }
