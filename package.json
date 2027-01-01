@@ -20,8 +20,8 @@
     "prepack": "pnpm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "generate": "node scripts/generate.mjs",
-    "generate:update": "node scripts/generate.mjs --update"
+    "generate": "node scripts/codegen/generate.ts",
+    "generate:update": "node scripts/codegen/generate.ts --update"
   },
   "devDependencies": {
     "@types/node": "catalog:types",

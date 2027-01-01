@@ -28,6 +28,17 @@ export function validateIdentity(
   return Effect.void;
 }
 
+export function select<T extends object, K extends keyof T>(
+  props: T,
+  keys: readonly K[],
+): Pick<T, K> {
+  const result = {} as Pick<T, K>;
+  for (const key of keys) {
+    if (props[key] !== undefined) result[key] = props[key];
+  }
+  return result;
+}
+
 export function changes<T extends object>(desired: T, current: object = {}): Partial<T> {
   const patch: Partial<T> = {};
   for (const key in desired) {

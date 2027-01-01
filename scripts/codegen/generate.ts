@@ -12,6 +12,20 @@ import {
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+import {
+  operationsOf,
+  field,
+  ref,
+  type Schema,
+  type Specification,
+  type Operation,
+  type Parameter,
+  type PathItem,
+  type Route,
+} from "./openapi.ts";
+import { generateResources } from "./resources.ts";
+import { uploadBindings } from "./uploads.ts";
+
 const archive =
   "https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip";
 
@@ -47,7 +61,7 @@ async function downloadSpec() {
 const [source, ...extra] = process.argv.slice(2);
 assert(
   !extra.length && (!source?.startsWith("-") || source === "--update"),
-  "Usage: node scripts/generate.mjs [file | --update]",
+  "Usage: node scripts/codegen/generate.ts [file | --update]",
 );
 const update = source === "--update";
 const raw = source && !update ? readFileSync(source) : await downloadSpec();
@@ -59,7 +73,7 @@ if (!update)
     checksum,
     "Run pnpm generate:update and review the new Apple specification before updating the checksum",
   );
-const spec = JSON.parse(raw);
+const spec: Specification = JSON.parse(raw.toString("utf8"));
 assert.equal(spec.openapi, "3.0.1");
 if (update) {
   // Stage a candidate for review without changing the pin or the generated client.
@@ -75,25 +89,29 @@ if (update) {
 const { schemas } = spec.components;
 
 // Apple returns these values on reads. Keep the shared input and filter types intact.
-const bundle = schemas.BundleId.properties.attributes.properties;
-const settings = schemas.BundleIdCapability.properties.attributes.properties.settings;
-assert.equal(bundle.platform.$ref, "#/components/schemas/BundleIdPlatform");
-assert(!schemas.BundleIdPlatform.enum.includes("SERVICES") && !settings.nullable);
-bundle.platform = { oneOf: [bundle.platform, { enum: ["SERVICES"] }] };
+const { BundleId, BundleIdCapability, BundleIdPlatform } = schemas;
+assert(BundleId && BundleIdCapability && BundleIdPlatform?.enum);
+const attributes = field(BundleId, "attributes");
+const platform = field(attributes, "platform");
+const settings = field(field(BundleIdCapability, "attributes"), "settings");
+assert.equal(platform.$ref, "#/components/schemas/BundleIdPlatform");
+assert(!BundleIdPlatform.enum.includes("SERVICES") && !settings.nullable);
+assert(attributes.properties);
+attributes.properties.platform = { oneOf: [platform, { enum: ["SERVICES"] }] };
 settings.nullable = true;
 
 const quote = JSON.stringify;
 
-function union(types) {
+function union(types: string[]) {
   return [...new Set(types)].join(" | ") || "never";
 }
 
-function objectType({ properties = {}, required = [], additionalProperties }) {
+function objectType({ properties = {}, required = [], additionalProperties }: Schema): string {
   // Apple's anyOf branches can require fields typed only in the enclosing schema.
   const names = new Set([...Object.keys(properties), ...required]);
   const fields = [];
   for (const name of names) {
-    const type = Object.hasOwn(properties, name) ? schemaType(properties[name]) : "unknown";
+    const type = Object.hasOwn(properties, name) ? schemaType(properties[name]!) : "unknown";
     fields.push(`${quote(name)}${required.includes(name) ? "" : "?"}: ${type};`);
   }
   if (additionalProperties) {
@@ -104,10 +122,10 @@ function objectType({ properties = {}, required = [], additionalProperties }) {
   return `{ ${fields.join(" ")} }`;
 }
 
-function schemaType(schema) {
+function schemaType(schema: Schema): string {
   const parts = [];
   if (schema.$ref) {
-    const name = schema.$ref.split("/").pop().replaceAll("~1", "/").replaceAll("~0", "~");
+    const name = ref(schema).replaceAll("~1", "/").replaceAll("~0", "~");
     assert(Object.hasOwn(schemas, name), `Unknown schema: ${name}`);
     parts.push(`Schemas[${quote(name)}]`);
   }
@@ -142,10 +160,10 @@ function schemaType(schema) {
   return schema.nullable ? `${type} | null` : type;
 }
 
-function inputType(parameters, operation) {
+function inputType(parameters: Parameter[], operation: Operation) {
   const fields = [];
   for (const location of ["path", "query"]) {
-    const properties = Object.create(null);
+    const properties: Record<string, Schema> = Object.create(null);
     const required = [];
     for (const parameter of parameters) {
       if (parameter.in !== location) continue;
@@ -167,9 +185,9 @@ function inputType(parameters, operation) {
   return `{ ${fields.join(" ")} }`;
 }
 
-function parametersFor(path, item, operation) {
+function parametersFor(path: string, item: PathItem, operation: Operation) {
   // Operation parameters override path parameters of the same name and location.
-  const parameters = new Map();
+  const parameters = new Map<string, Parameter>();
   for (const param of [...(item.parameters ?? []), ...(operation.parameters ?? [])]) {
     if (param.in === "path") {
       assert(param.name === "id" && param.required && path.includes("{id}"));
@@ -183,13 +201,11 @@ function parametersFor(path, item, operation) {
 }
 
 const operations = [];
-const routes = new Map();
+const routes = new Map<string, Route>();
 for (const [path, item] of Object.entries(spec.paths)) {
-  for (const [method, operation] of Object.entries(item)) {
-    if (method === "parameters") continue;
+  for (const [method, operation] of operationsOf(item)) {
     const id = operation.operationId;
     assert(id && !routes.has(id), "Missing or duplicate operation: " + method + " " + path);
-    assert(["get", "post", "patch", "delete"].includes(method));
     const params = parametersFor(path, item, operation);
     const required = params.filter((p) => p.in === "query" && p.required).map((p) => p.name);
     if (operation.requestBody) {
@@ -197,7 +213,7 @@ for (const [path, item] of Object.entries(spec.paths)) {
       assert.deepEqual(Object.keys(operation.requestBody.content), ["application/json"]);
     }
 
-    const formats = new Set();
+    const formats = new Set<string>();
     const outputs = [];
     for (const [status, response] of Object.entries(operation.responses)) {
       if (!status.startsWith("2")) continue;
@@ -205,7 +221,7 @@ for (const [path, item] of Object.entries(spec.paths)) {
       for (const [mime, media] of Object.entries(response.content ?? {})) {
         assert(mime.endsWith("json") || mime === "text/csv" || mime === "application/a-gzip");
         formats.add(mime);
-        if (mime !== "text/csv" || !response.content["application/json"]) {
+        if (mime !== "text/csv" || !response.content?.["application/json"]) {
           outputs.push(schemaType(media.schema));
         }
       }
@@ -222,13 +238,13 @@ for (const [path, item] of Object.entries(spec.paths)) {
   }
 }
 
-const directory = new URL("../src/generated/", import.meta.url);
+const directory = new URL("../../src/generated/", import.meta.url);
 mkdirSync(directory, { recursive: true });
-function write(file, lines) {
+function write(file: string, lines: string[]) {
   const header =
     "// Generated from App Store Connect " +
     spec.info.version +
-    " by scripts/generate.mjs. Do not edit.";
+    " by scripts/codegen/generate.ts. Do not edit.";
   writeFileSync(new URL(file, directory), [header, ...lines, ""].join("\n"));
 }
 
@@ -254,4 +270,12 @@ write("Routes.ts", [
   ...Array.from(routes, ([id, route]) => "  " + quote(id) + ": " + quote(route) + ","),
   "} as const satisfies Record<keyof Operations, Route>;",
 ]);
+write("Assets.ts", uploadBindings(spec));
+generateResources(spec, routes);
+
+// Apply the same formatting rules as pnpm fmt, including the client table exclusions.
+execFileSync("pnpm", ["exec", "oxfmt", "--write", "src/generated"], {
+  cwd: new URL("../../", import.meta.url),
+  stdio: "inherit",
+});
 console.log(spec.info.version, routes.size, "operations,", Object.keys(schemas).length, "schemas");

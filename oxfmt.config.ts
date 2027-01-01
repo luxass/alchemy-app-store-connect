@@ -15,5 +15,9 @@ export default defineConfig({
     newlinesBetween: true,
     order: "asc",
   },
-  ignorePatterns: ["src/generated/**", "openapi.oas.json", "pnpm-lock.yaml"],
+  ignorePatterns: [
+    "src/generated/{Operations,Routes,Schemas}.ts",
+    "openapi.oas.json",
+    "pnpm-lock.yaml",
+  ],
 });

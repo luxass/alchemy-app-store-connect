@@ -48,6 +48,29 @@ const cases = [
     "bundleIds",
   ],
   ["BetaGroup", "betaGroups", { name: "External", publicLinkEnabled: false }, "app", "apps"],
+  [
+    "AppInfoLocalization",
+    "appInfoLocalizations",
+    { name: "Example", locale: "en-US" },
+    "appInfo",
+    "appInfos",
+  ],
+  ["AppStoreVersion", "appStoreVersions", { platform: "IOS", versionString: "1.0" }, "app", "apps"],
+  [
+    "AppStoreVersionLocalization",
+    "appStoreVersionLocalizations",
+    { locale: "en-US" },
+    "appStoreVersion",
+    "appStoreVersions",
+  ],
+  ["SubscriptionGroup", "subscriptionGroups", { referenceName: "Premium" }, "app", "apps"],
+  [
+    "Subscription",
+    "subscriptions",
+    { productId: "premium.monthly", name: "Monthly" },
+    "group",
+    "subscriptionGroups",
+  ],
 ] as const;
 
 for (const [name, type, attributes, relationship, parent] of cases) {
