@@ -14,7 +14,10 @@ import type { KeyKind } from "./Keys.js";
 import { ServiceId, ServiceIdProvider } from "./ServiceId.js";
 import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.js";
 import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./Session.js";
+import { WebsitePushId, WebsitePushIdProvider } from "./WebsitePushId.js";
 
+export { WebsitePushId };
+export type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
 export type { AppTransferStatus } from "./AppTransfer.js";
 export type { AppProps, AppRecord, WebAccount } from "./Iris.js";
@@ -174,6 +177,7 @@ export function providers(options?: WebOptions) {
       Key,
       ServiceId,
       ServiceIdDomains,
+      WebsitePushId,
       ICloudContainer,
       BundleIdAssignment,
     ]),
@@ -184,6 +188,7 @@ export function providers(options?: WebOptions) {
       KeyProvider(),
       ServiceIdProvider(),
       ServiceIdDomainsProvider(),
+      WebsitePushIdProvider(),
       ICloudContainerProvider(),
       BundleIdAssignmentProvider(),
     ]),

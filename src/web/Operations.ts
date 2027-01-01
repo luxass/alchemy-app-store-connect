@@ -18,11 +18,15 @@ import { WebFailure, type AppRecord, type AppRequest, type iris } from "./Iris.j
 import { keyManagement, type KeyApproval, type KeyProps } from "./KeyManagement.js";
 import { listKeys, type KeyKind, type KeyRecord } from "./Keys.js";
 import type { Portal } from "./Portal.js";
+import { websitePushApi, type WebsitePushProps, type WebsitePushRecord } from "./WebsitePushApi.js";
 
 // No arbitrary portal URLs, key downloads, private material or revocations cross the socket.
 export type WebRequest =
   | AppRequest
   | { operation: "getAppTransferStatus"; appId: string }
+  | { operation: "listWebsitePushIds" }
+  | { operation: "getWebsitePushId"; id: string }
+  | { operation: "createWebsitePushId"; props: WebsitePushProps }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
@@ -38,6 +42,8 @@ export type WebResult =
   | AppRecord
   | AppTransferStatus
   | DomainRecord
+  | WebsitePushRecord
+  | WebsitePushRecord[]
   | BundleRecord[]
   | IdentifierRecord[]
   | IdentifierRecord
@@ -100,6 +106,14 @@ export function webOperations(
     switch (request.operation) {
       case "listKeys":
         return listKeys(request.kind, portal, api.getKeyPage);
+      case "listWebsitePushIds":
+        return websitePushApi(portal).list();
+      case "getWebsitePushId":
+        return websitePushApi(portal).get(request.id);
+      case "createWebsitePushId":
+        if (!permissions.createIdentifiers)
+          throw new WebFailure("Website Push ID creation requires --allow-identifier-creation.");
+        return websitePushApi(portal).create(request.props);
       case "listBundleIds":
         return listBundleIds(portal);
       case "getServiceIdDomains":

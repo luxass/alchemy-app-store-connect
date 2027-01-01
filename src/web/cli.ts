@@ -28,6 +28,7 @@ import { webOperations } from "./Operations.js";
 import { developerPortal, developerTeams, type Portal } from "./Portal.js";
 import { clearSavedProfile, openSavedProfile, profileStatus } from "./Profile.js";
 import { webClient, type AppleWebError } from "./Session.js";
+import { websitePushApi } from "./WebsitePushApi.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
        apple-web status | logout
@@ -38,6 +39,7 @@ const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--devel
        apple-web create-individual-key | revoke-individual-key
        apple-web create-apns-key | download-apns-key | revoke-apns-key
        apple-web create-sign-in-key | download-sign-in-key | revoke-sign-in-key
+       apple-web delete-website-push-id
 
 Login opens a temporary Chrome or Chromium window. Sign in directly with Apple.
 Check uses the running session and prints counts, not resource names or key IDs.
@@ -296,6 +298,7 @@ async function checkAccess(
   if (!developer) return;
   const bundles = await inspect("Bundle IDs", client.listBundleIds(), count);
   await inspect("App Groups", client.listIdentifiers("appGroup"), count);
+  await inspect("Website Push IDs", client.listWebsitePushIds(), count);
   const services = await inspect("Services IDs", client.listIdentifiers("serviceId"), count);
   await inspect("iCloud containers", client.listIdentifiers("iCloudContainer"), count);
   await inspect("APNs keys", client.listKeys("apnsKey"), count);
@@ -356,7 +359,8 @@ async function main(args: string[]) {
       "Individual keys are generated locally. Apple does not have a private copy.",
     );
   const developerKey = keyCommand?.[2] === "apns" || keyCommand?.[2] === "sign-in";
-  const developer = flags.includes("--developer") || developerKey;
+  const deleteWebsitePush = command === "delete-website-push-id";
+  const developer = deleteWebsitePush || flags.includes("--developer") || developerKey;
   const allowKeyCreation = flags.includes("--allow-key-creation");
   if (
     allowKeyCreation &&
@@ -400,7 +404,7 @@ async function main(args: string[]) {
           permissions.replaceDomains))
     )
       throw new WebFailure(help);
-  } else if (flags.length || (!keyCommand && !["logout","app-transfer-status"].includes(command))) throw new WebFailure(help);
+  } else if (flags.length || (!deleteWebsitePush && !keyCommand && !["logout","app-transfer-status"].includes(command))) throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
     throw new WebFailure("Run apple-web in an interactive macOS or Linux terminal.");
   let directory: string | undefined;
@@ -489,9 +493,28 @@ async function main(args: string[]) {
         }
         const writable =
           permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
-        const access =
-          developerKey || allowKeyCreation ? "keys" : writable ? "identifiers" : "read";
+        const access = deleteWebsitePush
+          ? "deleteWebsitePush"
+          : developerKey || allowKeyCreation
+            ? "keys"
+            : writable
+              ? "identifiers"
+              : "read";
         portal = developerPortal(browser, account, teamId, access);
+      }
+      if (deleteWebsitePush && portal) {
+        const website = websitePushApi(portal);
+        const id = await ask("Opaque Website Push resource ID: ");
+        const entry = await website.get(id);
+        if (
+          (await ask(
+            `Delete ${JSON.stringify(entry.identifier)} from team ${portal.teamId}? Type DELETE ${id} to proceed: `,
+          )) !== `DELETE ${id}`
+        )
+          throw new WebFailure("Website Push ID deletion not confirmed.");
+        await website.delete(id, entry.identifier);
+        console.log("Verified Website Push ID deletion.");
+        return;
       }
       const approveKey: KeyApproval = async (description, requestSignal) => {
         const signal = requestSignal ?? controller.signal;
