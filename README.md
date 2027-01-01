@@ -1,355 +1,142 @@
 # @luxass/alchemy-app-store-connect
 
-**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. The optional web provider is experimental.
+Manage App Store Connect and Apple Developer resources with [Alchemy](https://alchemy.run) v2. Define bundle IDs, TestFlight groups, subscriptions and App Store metadata in TypeScript. Preview changes before you deploy them.
 
-```sh
-pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2.1
-```
+**Beta.** The default provider uses Apple's public API. The optional web provider uses unofficial endpoints that Apple can change without notice. Neither requires the App Store Connect CLI (`asc`) or Fastlane.
 
-The Alchemy CLI also requires a compatible platform runtime. The standalone web preview below runs the planner directly from the repository checkout.
+| If you want to…                                      | Import                                     | Authentication                  |
+| ---------------------------------------------------- | ------------------------------------------ | ------------------------------- |
+| Manage resources in an Alchemy stack                 | `@luxass/alchemy-app-store-connect`        | App Store Connect API key       |
+| Call the API directly with Effect                    | `@luxass/alchemy-app-store-connect/client` | App Store Connect API key       |
+| Manage Services IDs, App Groups or iCloud containers | `@luxass/alchemy-app-store-connect/web`    | Interactive Apple Account login |
 
-The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
+## Installation
 
-## Alchemy provider
+Use Node.js 24 or later and an ESM project. The first beta targets `alchemy@2.0.0-beta.88` and `effect@~4.2.0`. The Alchemy CLI on Node.js also needs `@effect/platform-node`.
 
-Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). Set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
-
-- `App.lookup({ bundleId })` references an existing app without taking ownership. Adopt an app to manage its metadata. The public API cannot create or delete apps.
-- `BundleId` registers a bundle identifier. Only the name can change in place.
-- `BundleIdCapability` manages one capability and its settings on a bundle ID.
-- `BetaGroup` manages a TestFlight group, not its membership or builds.
-
-All resources default to retention. Existing matches require explicit adoption before the provider can change them. Lookup never transfers ownership.
-
-Resource outputs and lookups expose Apple attributes directly. For example, use `bundle.id`, `bundle.identifier` and `bundle.platform`. The public client and `Apple.query` return the original JSON:API documents.
-
-## Resource coverage
-
-The public provider registers 95 native resources. The four above and the two media set resources have handwritten providers. The [generated exports](src/generated/index.ts) include 43 more resources that support creation, 34 that manage existing records only, and 12 relationships. Another 107 exports support read-only lookup. For example, `Device` can rename an enrolled device, but enrollment is an explicit action. `Webhook` can manage the URL, events, name and enabled flag without putting a signing secret in state.
-
-```ts
-const app = Apple.App.lookup({ bundleId: "com.example.app" });
-const group =
-  yield *
-  Apple.SubscriptionGroup("Premium", {
-    appId: app.id,
-    referenceName: "Premium",
-  });
-
-yield *
-  Apple.Subscription("Monthly", {
-    groupId: group.id,
-    productId: "com.example.premium.monthly",
-    name: "Monthly",
-  });
-```
-
-A membership such as `BetaGroupBetaTester` manages one pair of IDs, not the entire tester list. A to-one relationship such as `AppStoreVersionBuild` manages the selected build for a version. The provider does not submit or release that version.
-
-### Read-only records and explicit actions
-
-[Read-only exports](src/generated/Lookups.ts) such as `Apple.Certificate.lookup({ id })` resolve to Alchemy outputs. They have no create or delete lifecycle. `Apple.query` accepts any public GET operation and returns the response as an Alchemy output. For example:
-
-```ts
-const territories = Apple.query("territories_getCollection", {});
-```
-
-Use `Apple.action` outside the stack for a single explicit mutation. It returns an Effect that requires `AppleApi`. For example, this prepares a webhook ping but does not send it:
-
-```ts
-const ping = Apple.action("webhookPings_createInstance", {
-  body: {
-    data: {
-      type: "webhookPings",
-      relationships: { webhook: { data: { type: "webhooks", id: webhookId } } },
-    },
-  },
-}).pipe(Effect.provideService(Apple.AppleApi, client));
-```
-
-Run the Effect only when you intend to send the request. The provider does not schedule submissions, revocations, bulk replacements or upload finalization during drift checks. The action interface covers individual API calls. For file transfers, use `uploadAsset` instead.
-
-### Screenshots, previews and other media
-
-`AppScreenshotSet` and `AppPreviewSet` support lookup by Apple ID or by localization and display type. To create a set in a stack, specify the localization's resource type and ID:
-
-```ts
-const screenshots =
-  yield *
-  Apple.AppScreenshotSet("EnglishScreenshots", {
-    parentType: "appStoreVersionLocalizations",
-    parentId: localization.id,
-    screenshotDisplayType: "APP_IPHONE_67",
-  });
-```
-
-The other supported parents are `appCustomProductPageLocalizations` and `appStoreVersionExperimentTreatmentLocalizations`. Use `previewType` instead of `screenshotDisplayType` for previews. Existing sets require adoption. Removal retains the set and its contents.
-
-Upload a file **outside the stack** with the resolved Apple set ID. Each run reserves a new asset. This example assumes `client` is an authenticated `AppleClient`:
-
-```ts
-const receipt = await Effect.runPromise(
-  Apple.uploadAsset("appScreenshots", {
-    file: "./screenshots/home.png",
-    appScreenshotSetId: setId,
-  }).pipe(Effect.provideService(Apple.AppleApi, client)),
-);
-
-const status = await Effect.runPromise(
-  Apple.assetStatus("appScreenshots", receipt.id).pipe(
-    Effect.provideService(Apple.AppleApi, client),
-  ),
-);
-```
-
-For video, use `appPreviews` with `appPreviewSetId`. See [AssetInputs](src/generated/Assets.ts) for all 22 file families. Build and background asset uploads use different checksum protocols and are not included.
-
-The uploader sends the file name and size to Apple, validates all byte ranges, streams the file and commits the reservation. It only sends bytes to HTTPS `store-<digits>.blobstore.apple.com` hosts with supported upload headers. It never forwards the API token to storage. Other hosts or headers stop the transfer. Apple may still be processing a committed asset. Check `state` and `videoState` before publishing. If a transfer fails, inspect the reservation before retrying. The provider does not delete or replay it automatically.
-
-## Public client
-
-```ts
-import { AppleClient } from "@luxass/alchemy-app-store-connect/client";
-import { Effect, Redacted } from "effect";
-
-const client = new AppleClient({
-  type: "team",
-  issuerId,
-  keyId,
-  privateKey: Redacted.make(privateKeyPem),
-});
-
-const apps = await Effect.runPromise(
-  client.call("apps_getCollection", {
-    query: { "filter[bundleId]": ["com.example.app"] },
-  }),
-);
-```
-
-For an individual API key, set `type` to `individual` and omit `issuerId`.
-
-`call` takes an Apple operation ID and its `path`, `query`, and `body` inputs. It returns the full response document. Use `pages` with the same arguments to stream paginated documents, including their related records. HTTP failures, including 404, produce an `AppleHttpError` with `status` and `errors`.
-
-For operations that offer both JSON and CSV, pass `'text/csv'` as the third argument to `call` to request CSV instead of JSON. The client returns CSV as a string and gzip downloads as `Uint8Array`.
-
-## Optional web support
-
-The `/web` entry point uses unofficial App Store Connect endpoints. Apple can change them without notice. The web provider does not use a JWT, and the public provider never falls back to a browser session.
-
-### Verify sign-in without changing an app
-
-Use a local macOS or Linux terminal with Chrome or Chromium installed. From a checkout, run:
-
-```sh
-pnpm run build
-node dist/web/cli.js login
-```
-
-If the package is installed in another project, use `pnpm exec apple-web login` there. If the browser is not found, set `APPLE_WEB_BROWSER` to its absolute executable path.
-
-1. Sign in on Apple's page in the new browser window. Complete two-factor authentication there. Do not enter your password or verification code in the terminal.
-2. Select the intended provider. Keep one App Store Connect tab open. Press Enter in the terminal.
-3. Check the email and numeric provider ID. This is not your Developer Program team ID. Type the displayed ID to confirm it.
-4. Enter the bundle ID of an existing app. Look for `Verified read access to the selected app.` No app is created during this check.
-5. To use the session, keep the terminal and browser open. Run the printed `export APPLE_WEB_SOCKET=…` command in a second terminal on the same machine.
-
-By default, the CLI uses a temporary browser profile and a Unix socket in a private directory. It does not import cookies from your usual browser. Other processes running as your user can access this session. Use a trusted machine. Press Ctrl+C in the login terminal to stop the session and remove the temporary profile. If the session expires or the account changes, sign in again. Planning and deployment never prompt for credentials.
-
-### Preview an existing Services ID with Alchemy
-
-From the provider checkout, use an existing Services ID identifier (not the bundle ID or opaque Apple ID):
-
-```sh
-pnpm run build
-node dist/web/cli.js login --developer --persist -- node examples/web-plan.ts com.example.signin
-```
-
-This runs Alchemy's planner directly with `Web.providers()`. It does not need the Alchemy CLI, an API key or an infrastructure checkout. The example uses a read-only session and in-memory state. Expect `SignIn (Web.ServiceId): adopted`. This is the proposed action, not an actual adoption. Nothing calls apply. A second run starts with empty state and should propose adoption again.
-
-### Run a plan in one terminal
-
-From a project that has the provider installed, put a trusted command after `--`:
-
-```sh
-pnpm exec apple-web login --developer --persist -- pnpm exec alchemy plan --stage prod
-```
-
-The CLI opens Chrome, checks your sign-in and asks you to confirm the provider and team. It runs the command with `APPLE_WEB_SOCKET`, `APPLE_ACCOUNT`, `APPLE_PROVIDER_ID` and `APPLE_TEAM_ID` set for that process. If the account, provider or team conflicts with your environment, the command does not start. Configure the public API key separately if the stack also uses `Apple.providers()`.
-
-The command inherits your terminal and environment. Only run code you trust. Once it exits, the CLI closes the browser, removes the socket and returns the command's exit code. Without `--persist`, the same command uses a temporary profile.
-
-### Reuse a local browser profile
-
-`--persist` lets Chrome keep its own browsing data, including sign-in cookies, under `~/.alchemy-apple-web/profile`. Use it only on a trusted machine. Do not copy this directory to CI, share it, or use this browser window for unrelated browsing. The CLI never exports cookies. Apple can still require a fresh sign-in or two-factor authentication. Each login starts read-only unless you explicitly supply write flags again.
-
-```sh
-pnpm exec apple-web status
-pnpm exec apple-web logout
-```
-
-`status` reports whether a saved profile exists or is locked. It does not check Apple. Use `check --developer` against a running login to verify access. Stop the login before running `logout`. Confirm `LOGOUT` to remove the saved browser data. This does not revoke sessions at Apple or affect your usual browser.
-
-### Use the web provider
-
-Use `Web.providers()` inside `apple-web login -- …` to load the confirmed session from the environment. Alternatively, register `Web.providers({ account, providerId })` with your stack. Use the email and numeric provider ID from the login window. For a read-only reference, use `Web.App.lookup({ bundleId })`. You can also read an app directly without an Alchemy stack:
-
-```ts
-import * as Web from "@luxass/alchemy-app-store-connect/web";
-import { Effect } from "effect";
-
-const client = Web.webClient({ account: "you@example.com", providerId: 12345 });
-const app = await Effect.runPromise(client.findApp("com.example.app"));
-```
-
-Login is read-only by default. To allow app creation, start a new session with `apple-web login --allow-app-creation`. Register the bundle ID first. This example creates the app and its initial version and localization in a stack:
-
-```ts
-const app =
-  yield *
-  Web.App("Example", {
-    bundleId: "com.example.app",
-    sku: "example-ios",
-    name: "Example",
-    primaryLocale: "en-US",
-    platform: "IOS",
-    versionString: "1.0",
-  });
-```
-
-An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
-
-### Apple Developer portal
-
-After updating the package, restart any running login process so the CLI and client use the same socket protocol. For read-only access, run:
-
-```sh
-node dist/web/cli.js login --developer
-```
-
-Sign in to App Store Connect as above. When prompted, open `https://developer.apple.com/account/` in a **second tab of the same window**. Sign in there and leave both tabs open. Select the Developer Program team by its 10-character ID. This is separate from the numeric App Store Connect provider ID. Check both selections before you enable writes.
-
-In another terminal, run the printed export command, then run `node dist/web/cli.js check --developer`. Enter the same email, provider ID and team ID. The command reports counts for each identifier and key list. A zero count means the request succeeded but returned no records. A failed read prints an error for that list and sets a nonzero exit code. The check never creates or changes a resource. To check only App Store Connect team API keys, omit `--developer`.
-
-If portal requests fail, restart with `node dist/web/cli.js login --developer --debug`, export the new socket and rerun the check. The login terminal prints `[apple-web]` lines with the request category, HTTP status, response format and verification header presence. Share only those lines, not the prompts or socket path. Debug mode does not enable writes.
-
-For an optional second check, use `node dist/web/cli.js check --developer --details`. If your team has Services IDs or bundle IDs, the CLI asks for one identifier of each kind. Enter a reverse-DNS identifier or press Enter to skip. The report shows counts for domains, return URLs and capability assignments. It does not print the URLs. The prompts themselves echo what you type, so omit them when sharing terminal output.
-
-Pass `teamId` alongside `account` and `providerId` to `Web.providers()` or `Web.webClient()`. For example, to check access without printing resource names or key IDs:
-
-```ts
-const client = Web.webClient({ account, providerId, teamId });
-for (const kind of ["appGroup", "serviceId", "iCloudContainer"] as const) {
-  const records = await Effect.runPromise(client.listIdentifiers(kind));
-  console.log(kind, records.length);
-}
-```
-
-Use `Web.AppGroup`, `Web.ServiceId` and `Web.ICloudContainer` for registration. Each accepts `{ identifier, name }` and supports `.lookup({ identifier })`. The provider checks for existing records, requires adoption and retains records on removal. It does not rename them. The iCloud list includes hidden containers because they reserve their identifiers. Use the public `Apple.MerchantId` resource for merchant registration.
-
-For bundle ID discovery, use `client.listBundleIds()` or `client.findBundleId('com.example.app')`. In a stack, `Web.BundleId.lookup({ identifier: 'com.example.app' })` reads from the selected Developer Program team. Supply `platform` if the identifier alone is ambiguous. Use the public `Apple.BundleId` for registration.
-
-To inspect all links for one capability without changing it, use the bundle’s opaque Apple resource ID:
-
-```ts
-const links = await Effect.runPromise(
-  client.listAssignments({
-    bundleId: bundleResourceId,
-    kind: "appGroup",
-  }),
-);
-```
-
-`client.inspectAssignments(bundleResourceId)` reads all three capabilities in one request. The detailed CLI check uses this read-only summary. If Apple omits a total or reports a placeholder, the summary labels counts as observed only. Do not treat those counts as a complete list.
-
-Each link contains `bundleId`, `kind` and `targetId`. If Apple omits the paging totals, the client reports an incomplete list instead of returning a partial result.
-
-To allow registration, add `--allow-identifier-creation` to `login --developer`. Registering an iCloud container can be permanent. To allow bundle ID links, add `--allow-assignments` separately. Neither flag allows app creation or key changes.
-
-```ts
-const group =
-  yield *
-  Web.AppGroup("Shared", {
-    identifier: "group.com.example.shared",
-    name: "Shared",
-  });
-yield *
-  Web.BundleIdAssignment("SharedAccess", {
-    bundleId: bundle.id,
-    kind: "appGroup",
-    targetId: group.id,
-  });
-```
-
-`bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. If Apple omits exact counts or returns incomplete settings, make the assignment in the Developer portal instead. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
-
-### Sign in with Apple domains
-
-`Web.ServiceIdDomains` manages the full list of domains and return URLs on an existing Services ID. First enable Sign in with Apple and select the primary app in the Developer portal. This resource cannot enable the capability or change the primary app.
-
-Inspect the current lists with a read-only session before you adopt them:
-
-```ts
-const service = await Effect.runPromise(client.findIdentifier("serviceId", "com.example.signin"));
-if (!service) throw new Error("Services ID not found");
-const current = await Effect.runPromise(client.getServiceIdDomains(service.id));
-```
-
-Use the opaque Apple resource IDs in the stack. Include **every domain and return URL you want to keep**. The first deployment requires adoption. Leave secrets out of URLs because Alchemy stores this configuration in state.
-
-```ts
-yield *
-  Web.ServiceIdDomains("SignIn", {
-    serviceId: service.id,
-    primaryBundleId: current.primaryBundleId,
-    domains: ["login.example.com"],
-    returnUrls: ["https://login.example.com/apple/callback"],
-  });
-```
-
-Use nonempty lists. Each return URL must use HTTPS and match a listed host exactly. The provider rejects credentials and fragments in URLs. To allow changes, start `apple-web login --developer --allow-service-id-domains` and confirm `REPLACE` in the terminal. The other write flags do not authorize domain changes.
-
-Apple replaces the capability configuration. The provider checks its revision before writing and verifies the result. Do not edit the same Services ID concurrently. If verification fails, inspect the portal before retrying. Removing the resource from the stack retains the configuration.
-
-### Key metadata and interactive commands
-
-`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys('apiKey')`, `client.listKeys('apnsKey')` or `client.listKeys('signInKey')`. Only the last two require a Developer Program team. The CLI never serves key mutations over the socket.
-
-- `apple-web create-apns-key` creates a team-wide key for sandbox and production.
-- `apple-web create-sign-in-key` requires the primary app’s opaque bundle resource ID.
-- `apple-web revoke-apns-key` and `apple-web revoke-sign-in-key` refuse keys shared with another service.
-
-These commands require a separate login and confirmation. Download new keys directly from the Developer portal. If a write cannot be confirmed, inspect the portal before retrying.
-
-`apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
-
-## Release checks
-
-Use the pinned pnpm version. Run these commands from a clean checkout before publishing:
+Until the first npm release, build the package from a checkout of this repository:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run check
-pnpm test
 pnpm pack
 ```
 
-Inspect the tarball before publishing. It should contain the manifest, README, MIT license, compiled JavaScript and type declarations, including the `apple-web` executable. Do not include an Apple specification archive, session, local state or credentials. The shared release workflow stages prereleases under `next`, not `latest`.
+In your Alchemy project, replace the path with the tarball that `pnpm pack` produced:
 
-Run the manual `Release` workflow from `main` only after CI passes. The shared workflow requires a public repository, an npm trusted publisher for `release.yaml`, and the `npm-registry` and `release-approval` environments. Check the staged version and provenance before approving publication. The workflow verifies the published package before creating a tag and GitHub release.
+```sh
+pnpm add /path/to/luxass-alchemy-app-store-connect-0.1.0-beta.0.tgz \
+  alchemy@2.0.0-beta.88 effect@4.2.1 @effect/platform-node@4.2.1
+```
 
-The MIT license covers this project's code. Apple's specification and services remain subject to Apple's terms.
+After the beta is published, use `@luxass/alchemy-app-store-connect@next` instead of the tarball path.
 
-## Update the API
+## Authentication
 
-The generated files in `src/generated/` are part of the package source. You do not need the specification to build the package.
+Choose **one** of the following API key types. For a team key, open [App Store Connect → Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api). For an individual key, open your account profile. Use a key with access to the app you want to manage.
 
-Run `pnpm generate` to download [Apple's OpenAPI archive](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip) with Node.js, extract the JSON with `unzip` and verify its SHA-256 checksum before generating the client. To work offline, pass a local file: `pnpm generate ./openapi.oas.json`. The same checksum applies.
+**Team key**
 
-When Apple changes the specification:
+```sh
+export APP_STORE_CONNECT_KEY_TYPE=team
+export APP_STORE_CONNECT_KEY_ID="YOUR_KEY_ID"
+export APP_STORE_CONNECT_ISSUER_ID="YOUR_ISSUER_ID"
+export APP_STORE_CONNECT_PRIVATE_KEY="$(cat /path/to/AuthKey.p8)"
+```
 
-1. Run `pnpm generate:update`. It replaces the ignored `openapi.oas.json` and prints the version and checksum without changing the pin or the generated client.
-2. Review the schema changes and the response corrections in `scripts/codegen/generate.ts`. Update the pinned checksum there only after reviewing the file.
-3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
-4. Review the generated diff for changes to operation IDs, required inputs, and response types. Run `APPLE_OPENAPI_FILE=openapi.oas.json pnpm test` to compare the route table with the extracted specification.
+**Individual key**
 
-`scripts/codegen/instances.ts` defines the reviewed discovery keys and editable fields. `scripts/codegen/relationships.ts` selects relationships with a reliable read operation. `scripts/codegen/resources.ts` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
+```sh
+export APP_STORE_CONNECT_KEY_TYPE=individual
+export APP_STORE_CONNECT_KEY_ID="YOUR_KEY_ID"
+export APP_STORE_CONNECT_PRIVATE_KEY="$(cat /path/to/AuthKey.p8)"
+```
+
+The private key variable holds the PEM contents, not a file path. Keep the `.p8` file out of version control. In CI, supply its contents through your secret store. Individual keys do not use an issuer ID.
+
+## Quick start
+
+This [example](examples/alchemy.run.ts) looks up an existing app and manages one TestFlight group. Save it as `alchemy.run.ts` in your project and replace `dev.example.app` with the app's bundle identifier.
+
+```ts
+import * as Apple from "@luxass/alchemy-app-store-connect";
+import * as Alchemy from "alchemy";
+import { Effect } from "effect";
+
+export default Alchemy.Stack(
+  "TestFlight",
+  { providers: Apple.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const app = Apple.App.lookup({ bundleId: "dev.example.app" });
+    const group = yield* Apple.BetaGroup("External", {
+      appId: app.id,
+      name: "External testers",
+      feedbackEnabled: true,
+    });
+    return { groupId: group.id };
+  }),
+);
+```
+
+Preview the changes without writing to Apple:
+
+```sh
+pnpm exec alchemy plan --stage dev
+```
+
+For a new group, expect a proposed creation for `External`. The app itself should not appear as a managed resource. If the group already exists, see [Adoption and retention](#adoption-and-retention).
+
+**The stage selects Alchemy state, not an Apple sandbox.** Deploy only after confirming the app and proposed changes. This command can modify the real TestFlight group:
+
+```sh
+pnpm exec alchemy deploy --stage dev
+```
+
+## Adoption and retention
+
+- **Look up** a resource to use its ID without managing it. `Apple.App.lookup` does not take ownership of the app.
+- **Adopt** an existing resource to manage its settings. Preview with `pnpm exec alchemy plan --stage dev --adopt`. Review every match and any proposed updates before running `pnpm exec alchemy deploy --stage dev --adopt`. The flag applies to the stack, not just one group.
+- **Retain** is the default removal policy. Removing a resource from the stack leaves the Apple record in place. The public API cannot create or delete apps.
+
+The example stores state locally. Keep that state between runs. If you change machines or stages, check the plan before adopting anything.
+
+## Common workflows
+
+The public provider supports 95 managed resources and 107 read-only lookups. The [Effect client](docs/resources.md#public-client) covers 1,342 public API operations, including actions that are not part of a resource lifecycle.
+
+| Task                                            | Where to start                                                                           |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Register a bundle ID and enable capabilities    | [BundleId and BundleIdCapability](docs/resources.md#bundle-ids-and-capabilities)         |
+| Manage a TestFlight group                       | [Quick start](#quick-start)                                                              |
+| Create subscription groups and subscriptions    | [Subscriptions and relationships](docs/resources.md#subscriptions-and-relationships)     |
+| Read a certificate or send a webhook ping       | [Lookups and explicit actions](docs/resources.md#read-only-records-and-explicit-actions) |
+| Upload screenshots and previews                 | [Media sets and uploads](docs/resources.md#screenshots-previews-and-other-media)         |
+| Create an app through a browser session         | [Web app creation](docs/web-provider.md#use-the-web-provider)                            |
+| Register App Groups and link them to bundle IDs | [Apple Developer portal](docs/web-provider.md#apple-developer-portal)                    |
+| Configure Sign in with Apple                    | [Domains and return URLs](docs/web-provider.md#sign-in-with-apple-domains)               |
+
+## Experimental web provider
+
+For tasks that need an Apple Account, run this command in a local macOS or Linux terminal with Chrome or Chromium installed:
+
+```sh
+pnpm exec apple-web login
+```
+
+Sign in on Apple's page. The session starts read-only. Add `--developer` for Developer portal resources. The public provider never falls back to this session. A stack that uses both providers needs both forms of authentication.
+
+See the [web provider guide](docs/web-provider.md) for a read-only preview, session storage, write permissions and interactive key management.
+
+## Troubleshooting
+
+- **Missing `@effect/platform-node`:** Install the compatible runtime in the same project as `alchemy`, then use `pnpm exec alchemy`.
+- **Authentication fails:** Check the key type, key ID and multiline PEM contents. For a team key, use its issuer ID, not the Developer Program team ID.
+- **App not found:** Check the bundle identifier and the key's app access. `dev.example.app` is an example, not an Apple resource ID.
+- **Web session unavailable:** Keep the login terminal and browser open. [Verify the session](docs/web-provider.md#verify-sign-in-without-changing-an-app) before retrying.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks, API generation and release instructions.
+
+## License
+
+[MIT](LICENSE). Apple's specification and services remain subject to Apple's terms.
