@@ -3,13 +3,17 @@
   "version": "0.0.0",
   "description": "Manage App Store Connect resources with Alchemy v2",
   "repository": "github:luxass/alchemy-app-store-connect",
+  "bin": {
+    "apple-web": "./dist/web/cli.js"
+  },
   "files": [
     "dist"
   ],
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
-    "./client": "./dist/client.js"
+    "./client": "./dist/client.js",
+    "./web": "./dist/web/index.js"
   },
   "scripts": {
     "build": "tsdown",

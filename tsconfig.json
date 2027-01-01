@@ -18,7 +18,8 @@
     "skipLibCheck": true,
     "paths": {
       "@luxass/alchemy-app-store-connect": ["./src/index.ts"],
-      "@luxass/alchemy-app-store-connect/client": ["./src/client.ts"]
+      "@luxass/alchemy-app-store-connect/client": ["./src/client.ts"],
+      "@luxass/alchemy-app-store-connect/web": ["./src/web/index.ts"]
     },
     "types": ["node"]
   },
