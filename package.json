@@ -43,6 +43,9 @@
     "generate": "node scripts/codegen/generate.ts",
     "generate:update": "node scripts/codegen/generate.ts --update"
   },
+  "dependencies": {
+    "tough-cookie": "catalog:"
+  },
   "devDependencies": {
     "@types/node": "catalog:types",
     "alchemy": "catalog:runtime",

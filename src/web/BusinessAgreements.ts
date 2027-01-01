@@ -1,4 +1,4 @@
-import type { Browser } from "./Browser.js";
+import type { AppleTransport } from "./Browser.js";
 import { checkAccount, webAccount, WebFailure, type WebAccount } from "./Iris.js";
 
 export interface BusinessAgreement {
@@ -93,7 +93,7 @@ function verifyTerms(value: unknown, provider: string, config: string, locale: s
     throw new WebFailure("Missing required agreement consent.");
 }
 
-export function businessAgreements(browser: Browser, account: WebAccount) {
+export function businessAgreements(browser: AppleTransport, account: WebAccount) {
   let provider: string | undefined;
   async function call(path: string, consent?: { agreeToTerms: true; agreeToFamilyShare: true }) {
     // Business uses the public ID paired with the confirmed numeric provider in Olympus.

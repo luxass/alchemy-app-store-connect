@@ -28,17 +28,29 @@ declare const location: Pick<URL, "origin" | "pathname">;
 
 type KeyMetadata = { type: string; id: string; attributes?: Record<string, unknown> };
 
-// Runs in an isolated world on the Apple tab. The browser handles cookies and redirects
-// to login are rejected. No cookie, password or verification code crosses the pipe.
-async function request(path: string, method: string, body?: object) {
-  if (location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
+export type AppleRequestSender = (path: string, init: RequestInit) => Promise<Response>;
+
+export interface PortalState {
+  csrf?: string;
+  csrfTime?: string;
+}
+
+// Both request functions are serialized into the isolated tab. Keep them self-contained
+// so Node can inject a sender and use the same response allowlists without evaluating code.
+export async function connectRequest(
+  path: string,
+  method: string,
+  body?: object,
+  send?: AppleRequestSender,
+) {
+  if (!send && location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
   const business =
     /^\/WebObjects\/iTunesConnect\.woa\/ra\/v1\/contentProviders\/([A-Za-z0-9_-]+)\//u.exec(
       path,
     )?.[1];
   const individual = path.startsWith("/iris/v2/apiKeys");
   const keys = individual || path.startsWith("/iris/v1/apiKeys");
-  const response = await fetch(path, {
+  const response = await (send ?? fetch)(path, {
     method,
     mode: "same-origin",
     credentials: "same-origin",
@@ -62,7 +74,7 @@ async function request(path: string, method: string, body?: object) {
         "X-Connect-Team-ID": business,
       }),
     },
-    signal: AbortSignal.timeout(25_000),
+    signal: send ? undefined : AbortSignal.timeout(25_000),
     body: JSON.stringify(body),
   });
   const status = response.status;
@@ -125,17 +137,21 @@ export interface PortalRequest {
   deleteWebsitePush?: boolean;
 }
 
-// Keep the portal's request-verification headers in the isolated browser world.
-async function portalRequest(
+// Keep verification headers local to the isolated world or the signed-in Node transport.
+export async function portalRequest(
   { path, method, format, body, read, deleteWebsitePush }: PortalRequest,
   debug: boolean,
+  send?: AppleRequestSender,
+  state: PortalState = globalThis as typeof globalThis & PortalState,
 ) {
-  if (location.origin !== "https://developer.apple.com" || !path.startsWith("/services-account/"))
+  if (
+    (!send && location.origin !== "https://developer.apple.com") ||
+    !path.startsWith("/services-account/")
+  )
     return { status: -1 };
   const agreement = /\/account\/(?:getAgreementHistory|getNotifications|acceptAgreements)$/u.test(
     path,
   );
-  const state = globalThis as typeof globalThis & { csrf?: string; csrfTime?: string };
   const headers = new Headers({
     "X-Requested-With": "XMLHttpRequest",
     Accept:
@@ -165,7 +181,7 @@ async function portalRequest(
     headers.set("csrf", state.csrf);
     headers.set("csrf_ts", state.csrfTime);
   } else if (!read) return { status: 0 };
-  const response = await fetch(path, {
+  const response = await (send ?? fetch)(path, {
     method,
     headers,
     body: method === "GET" ? undefined : body,
@@ -179,7 +195,7 @@ async function portalRequest(
           websitePushId
         : "https://developer.apple.com/account/resources/identifiers/list",
     cache: "no-store",
-    signal: AbortSignal.timeout(25_000),
+    signal: send ? undefined : AbortSignal.timeout(25_000),
   });
   // A team-list response must not overwrite the headers issued for a specific key or identifier list.
   const token = response.headers.get("csrf");
@@ -382,7 +398,7 @@ export async function openBrowser(profile: string, debug = false, persistent = f
     done,
     call(path: string, method = "GET", body?: object) {
       const args = body ? [path, method, body] : [path, method];
-      return evaluate(origin, `(${request.toString()})(...${JSON.stringify(args)})`);
+      return evaluate(origin, `(${connectRequest.toString()})(...${JSON.stringify(args)})`);
     },
     agreementDocument(url: string) {
       return evaluate(
@@ -443,3 +459,4 @@ export async function openBrowser(profile: string, debug = false, persistent = f
 }
 
 export type Browser = Awaited<ReturnType<typeof openBrowser>>;
+export type AppleTransport = Pick<Browser, "call" | "portal" | "agreementDocument">;

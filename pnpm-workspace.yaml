@@ -24,3 +24,5 @@ catalogs:
 
   types:
     "@types/node": 24.10.1
+catalog:
+  tough-cookie: 6.1.1

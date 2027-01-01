@@ -1,5 +1,5 @@
 import { appTransferStatus } from "./AppTransfer.js";
-import type { Browser } from "./Browser.js";
+import type { AppleTransport } from "./Browser.js";
 
 export interface WebAccount {
   /** Apple Account email shown by App Store Connect. */
@@ -67,7 +67,7 @@ export function checkAccount(expected: WebAccount, actual: WebAccount) {
   }
 }
 
-export async function currentAccount(browser: Browser) {
+export async function currentAccount(browser: AppleTransport) {
   const { status, result } = await browser.call("/olympus/v1/session");
   if (status !== 200 || !result) throw new WebFailure("Sign in to App Store Connect again.");
   return webAccount(result);
@@ -135,8 +135,8 @@ export type AppRequest =
   | { operation: "get"; id: string }
   | { operation: "create"; props: AppProps };
 
-// Internal browser operations. Only named metadata and confirmed creation requests reach the socket.
-export function iris(browser: Browser, account: WebAccount) {
+// Internal Apple Account operations. Only named metadata and confirmed creation requests reach the socket.
+export function iris(browser: AppleTransport, account: WebAccount) {
   const attempted = new Set<string>();
   async function call(path: string, method = "GET", body?: object, version: "v1" | "v2" = "v1") {
     checkAccount(account, await currentAccount(browser));
@@ -217,7 +217,7 @@ export function iris(browser: Browser, account: WebAccount) {
           throw new WebFailure("Unsupported app operation.");
       }
     },
-    // The browser session owns all one-shot operations. Never expose these through generic requests.
+    // The authenticated session owns all one-shot operations. Never expose these through generic requests.
     async downloadTeamKey(id: string) {
       if (!/^[A-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid team key ID.");
       const metadata = object(object(await call("apiKeys/" + id)).data);

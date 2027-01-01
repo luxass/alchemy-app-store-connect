@@ -1,4 +1,4 @@
-import type { Browser, PortalRequest } from "./Browser.js";
+import type { AppleTransport, PortalRequest } from "./Browser.js";
 import { checkAccount, currentAccount, WebFailure, type WebAccount } from "./Iris.js";
 
 const legacyBase = "/services-account/QH65B2";
@@ -23,7 +23,7 @@ export interface Portal {
   request(path: string, method?: "GET" | "POST" | "PATCH", body?: object): Promise<unknown>;
 }
 
-async function send(browser: Browser, input: PortalRequest) {
+async function send(browser: AppleTransport, input: PortalRequest) {
   const { status, result } = await browser.portal(input);
   if (status === -1)
     throw new WebFailure(
@@ -58,7 +58,7 @@ async function send(browser: Browser, input: PortalRequest) {
   return result;
 }
 
-export async function developerTeams(browser: Browser) {
+export async function developerTeams(browser: AppleTransport) {
   const result = (await send(browser, {
     path: legacyBase + teamList,
     format: "form",
@@ -93,7 +93,7 @@ export async function developerTeams(browser: Browser) {
 }
 
 export function developerPortal(
-  browser: Browser,
+  browser: AppleTransport,
   account: WebAccount,
   teamId: string,
   access: "read" | "identifiers" | "keys" | "deleteWebsitePush" | "agreements",
