@@ -282,6 +282,14 @@ yield *
 
 `bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. If Apple omits exact counts or returns incomplete settings, make the assignment in the Developer portal instead. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
 
+### Website Push IDs
+
+Declare `Web.WebsitePushId("Site", { identifier: "web.example.com", name: "Example Website" })` in a stack with `Web.providers()`. Use `apple-web login --developer` for a plan and add `--allow-identifier-creation` to permit registration. The provider retains the ID when you remove the resource. It does not rename IDs or change capabilities.
+
+Use `Web.WebsitePushId.lookup({ identifier: "web.example.com" })` for an existing registration. The web client exposes `listWebsitePushIds()` and `getWebsitePushId(id)`. The latter requires Apple's opaque resource ID, not the `web.` identifier. Lookup refuses incomplete lists and matches without an opaque ID.
+
+For permanent deletion, use `apple-web delete-website-push-id`. Confirm the team and type the requested phrase with the resource ID. Deletion is never available to a deployment. If verification fails, inspect the Developer portal before retrying.
+
 ### Sign in with Apple domains
 
 `Web.ServiceIdDomains` manages the full list of domains and return URLs on an existing Services ID. First enable Sign in with Apple and select the primary app in the Developer portal. This resource cannot enable the capability or change the primary app.

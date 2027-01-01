@@ -6,6 +6,7 @@ const apiBase = "/services-account/v1";
 const teamList = "/account/listTeams.action";
 const legacyReads = new Set([
   "/account/ios/identifiers/listApplicationGroups.action",
+  "/account/ios/identifiers/listWebsitePushIds.action",
   "/account/auth/key/list",
   "/account/auth/key/get",
 ]);
@@ -14,6 +15,7 @@ export interface Portal {
   readonly teamId: string;
   legacy(path: string, fields: Record<string, string>): Promise<unknown>;
   legacyJson(path: string, body: object): Promise<unknown>;
+  websitePush(path: string, body: object): Promise<unknown>;
   serviceDetail(serviceId: string): Promise<unknown>;
   request(path: string, method?: "GET" | "POST" | "PATCH", body?: object): Promise<unknown>;
 }
@@ -33,9 +35,23 @@ async function send(browser: Browser, input: PortalRequest) {
       "Missing Developer portal verification headers. Sign in again before making changes.",
     );
   if (status < 200 || status >= 300)
-    throw new WebFailure(
-      `Developer portal request failed (HTTP ${status}). Check the selected team and role.`,
+    throw Object.assign(
+      new WebFailure(
+        `Developer portal request failed (HTTP ${status}). Check the selected team and role.`,
+      ),
+      { status },
     );
+  if (
+    input.path.startsWith(apiBase + "/websitepushIds") ||
+    input.path.startsWith(apiBase + "/capabilities?")
+  ) {
+    const expected = input.read ? 200 : input.deleteWebsitePush ? 204 : 201;
+    if (status !== expected)
+      throw Object.assign(
+        new WebFailure("Unexpected Website Push ID response. Check Apple before retrying."),
+        { status },
+      );
+  }
   return result;
 }
 
@@ -77,12 +93,17 @@ export function developerPortal(
   browser: Browser,
   account: WebAccount,
   teamId: string,
-  access: "read" | "identifiers" | "keys",
+  access: "read" | "identifiers" | "keys" | "deleteWebsitePush",
 ): Portal {
   const attempted = new Set<string>();
   async function run(input: PortalRequest) {
     const keyAction = input.path.startsWith(legacyBase + "/account/auth/key/");
-    if (!input.read && access !== (keyAction ? "keys" : "identifiers"))
+    const required = input.deleteWebsitePush
+      ? "deleteWebsitePush"
+      : keyAction
+        ? "keys"
+        : "identifiers";
+    if (!input.read && access !== required)
       throw new WebFailure("Developer portal session is read-only.");
     checkAccount(account, await currentAccount(browser));
     if (!input.read) {
@@ -123,6 +144,22 @@ export function developerPortal(
         method: "POST",
         read: false,
         body: JSON.stringify({ ...body, teamId }),
+      });
+    },
+    websitePush(path, body) {
+      const read =
+        path === "/capabilities?filter[referenceType]=websitepushId" ||
+        /^\/websitepushIds\/[A-Za-z0-9_-]+\?include=websitepushIdCapabilities$/u.test(path);
+      const deleteWebsitePush = /^\/websitepushIds\/[A-Za-z0-9_-]+$/u.test(path);
+      if (!read && !deleteWebsitePush && path !== "/websitepushIds")
+        throw new WebFailure("Unsupported Website Push ID operation.");
+      return run({
+        path: apiBase + path,
+        format: "api",
+        method: "POST",
+        read,
+        deleteWebsitePush,
+        body: JSON.stringify(read || deleteWebsitePush ? { teamId } : body),
       });
     },
     serviceDetail(serviceId) {

@@ -15,6 +15,7 @@ import type {
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from "./Iris.js";
 import type { KeyKind, KeyRecord } from "./Keys.js";
 import type { WebRequest, WebResult } from "./Operations.js";
+import type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
 
 export class AppleWebError extends Data.TaggedError("AppleWebError")<{ message: string }> {}
 
@@ -133,6 +134,10 @@ export function webClient(options: WebOptions) {
           return Effect.succeed(matches.at(0));
         }),
       ),
+    listWebsitePushIds: () => run<WebsitePushRecord[]>({ operation: "listWebsitePushIds" }),
+    getWebsitePushId: (id: string) => run<WebsitePushRecord>({ operation: "getWebsitePushId", id }),
+    createWebsitePushId: (props: WebsitePushProps) =>
+      run<WebsitePushRecord>({ operation: "createWebsitePushId", props }),
     listIdentifiers,
     findIdentifier: (kind: IdentifierKind, identifier: string) =>
       listIdentifiers(kind).pipe(

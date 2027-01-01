@@ -25,10 +25,12 @@ import { webOperations } from "./Operations.js";
 import { developerPortal, developerTeams, type Portal } from "./Portal.js";
 import { clearSavedProfile, openSavedProfile, profileStatus } from "./Profile.js";
 import { webClient, type AppleWebError } from "./Session.js";
+import { websitePushApi } from "./WebsitePushApi.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
        apple-web status | logout
        apple-web check [--developer [--details]]
+       apple-web delete-website-push-id
        apple-web create-team-key | revoke-team-key
        apple-web create-apns-key | revoke-apns-key
        apple-web create-sign-in-key | revoke-sign-in-key
@@ -227,6 +229,7 @@ async function checkAccess(
   if (!developer) return;
   const bundles = await inspect("Bundle IDs", client.listBundleIds(), count);
   await inspect("App Groups", client.listIdentifiers("appGroup"), count);
+  await inspect("Website Push IDs", client.listWebsitePushIds(), count);
   const services = await inspect("Services IDs", client.listIdentifiers("serviceId"), count);
   await inspect("iCloud containers", client.listIdentifiers("iCloudContainer"), count);
   await inspect("APNs keys", client.listKeys("apnsKey"), count);
@@ -282,7 +285,8 @@ async function main(args: string[]) {
   }
   const persist = flags.includes("--persist");
   const developerKey = /^(create|revoke)-(apns|sign-in)-key$/.exec(command);
-  const developer = flags.includes("--developer") || !!developerKey;
+  const deleteWebsitePush = command === "delete-website-push-id";
+  const developer = deleteWebsitePush || flags.includes("--developer") || !!developerKey;
   const permissions = {
     createApps: flags.includes("--allow-app-creation"),
     createIdentifiers: flags.includes("--allow-identifier-creation"),
@@ -319,7 +323,9 @@ async function main(args: string[]) {
       throw new WebFailure(help);
   } else if (
     flags.length ||
-    (!developerKey && !["logout", "create-team-key", "revoke-team-key"].includes(command))
+    (!deleteWebsitePush &&
+      !developerKey &&
+      !["logout", "create-team-key", "revoke-team-key"].includes(command))
   )
     throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
@@ -405,10 +411,28 @@ async function main(args: string[]) {
         }
         const writable =
           permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
-        const access = developerKey ? "keys" : writable ? "identifiers" : "read";
+        const access = deleteWebsitePush
+          ? "deleteWebsitePush"
+          : developerKey
+            ? "keys"
+            : writable
+              ? "identifiers"
+              : "read";
         portal = developerPortal(browser, account, teamId, access);
       }
-      if (developerKey && portal) {
+      if (deleteWebsitePush && portal) {
+        const website = websitePushApi(portal);
+        const id = await ask("Opaque Website Push resource ID: ");
+        const entry = await website.get(id);
+        if (
+          (await ask(
+            `Delete ${JSON.stringify(entry.identifier)} from team ${portal.teamId}? Type DELETE ${id} to proceed: `,
+          )) !== `DELETE ${id}`
+        )
+          throw new WebFailure("Website Push ID deletion not confirmed.");
+        await website.delete(id, entry.identifier);
+        console.log("Verified Website Push ID deletion.");
+      } else if (developerKey && portal) {
         await manageDeveloperKey(
           portal,
           developerKey[1]!,

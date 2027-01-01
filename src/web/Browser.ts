@@ -86,10 +86,14 @@ export interface PortalRequest {
   format: "form" | "json" | "api";
   body: string;
   read: boolean;
+  deleteWebsitePush?: boolean;
 }
 
 // Keep the portal's request-verification headers in the isolated browser world.
-async function portalRequest({ path, method, format, body, read }: PortalRequest, debug: boolean) {
+async function portalRequest(
+  { path, method, format, body, read, deleteWebsitePush }: PortalRequest,
+  debug: boolean,
+) {
   if (location.origin !== "https://developer.apple.com" || !path.startsWith("/services-account/"))
     return { status: -1 };
   const state = globalThis as typeof globalThis & { csrf?: string; csrfTime?: string };
@@ -109,6 +113,10 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
           : "application/json",
   });
   if (format === "api" && read) headers.set("X-HTTP-Method-Override", "GET");
+  if (deleteWebsitePush) headers.set("X-HTTP-Method-Override", "DELETE");
+  const websitePushId = /^\/services-account\/v1\/websitepushIds\/([A-Za-z0-9_-]+)(?:\?|$)/u.exec(
+    path,
+  )?.[1];
   const teamList = path.endsWith("/listTeams.action");
   if (!teamList && state.csrf && state.csrfTime) {
     headers.set("csrf", state.csrf);
@@ -121,7 +129,10 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
-    referrer: "https://developer.apple.com/account/resources/identifiers/list",
+    referrer: websitePushId
+      ? "https://developer.apple.com/account/resources/identifiers/websitePushId/edit/" +
+        websitePushId
+      : "https://developer.apple.com/account/resources/identifiers/list",
     cache: "no-store",
     signal: AbortSignal.timeout(25_000),
   });
@@ -333,13 +344,15 @@ export async function openBrowser(profile: string, debug = false, persistent = f
         ? "teams"
         : path.includes("/account/auth/key/")
           ? "keys"
-          : path.includes("/ios/identifiers/")
-            ? "appGroups"
-            : path.includes("/cloudContainers")
-              ? "cloudContainers"
-              : path.includes("/bundleIds/")
-                ? "detail"
-                : "bundleIds";
+          : /websitepushid/iu.test(path)
+            ? "websitePushIds"
+            : path.includes("/ios/identifiers/")
+              ? "appGroups"
+              : path.includes("/cloudContainers")
+                ? "cloudContainers"
+                : path.includes("/bundleIds/")
+                  ? "detail"
+                  : "bundleIds";
       let reply: BrowserResponse | undefined;
       try {
         reply = await evaluate(
