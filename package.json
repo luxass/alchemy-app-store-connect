@@ -31,7 +31,7 @@
     "tag": "next"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && tsc -p tsconfig.build.json",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run fmt:check",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",

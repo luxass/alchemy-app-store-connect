@@ -1,46 +1,50 @@
-import { Unowned } from "alchemy/AdoptPolicy";
-import { isResolved } from "alchemy/Diff";
 import { Interaction } from "alchemy/Interaction";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
-import { Resource } from "alchemy/Resource";
 import { Config, Effect, Layer, Option } from "effect";
 
-import { AppGroup, AppGroupProvider } from "./AppGroup.js";
-import { appleProfile, applePrompts, registerAppleAuth } from "./AppleAuth.js";
-import { BundleIdAssignment, BundleIdAssignmentProvider } from "./BundleIdAssignment.js";
-import { ICloudContainer, ICloudContainerProvider } from "./ICloudContainer.js";
-import type { AppProps, AppRecord } from "./Iris.js";
-import { Key, KeyProvider } from "./Key.js";
-import type { KeyKind } from "./Keys.js";
-import { nativeOperations, type NativeOptions } from "./NativeSession.js";
-import { ServiceId, ServiceIdProvider } from "./ServiceId.js";
-import { ServiceIdDomains, ServiceIdDomainsProvider } from "./ServiceIdDomains.js";
-import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./Session.js";
-import { WebsitePushId, WebsitePushIdProvider } from "./WebsitePushId.js";
+import { App, AppProvider } from "./apps/App.js";
+import { appleProfile, applePrompts, registerAppleAuth } from "./auth/AppleAuth.js";
+import { AppGroup, AppGroupProvider } from "./identifiers/AppGroup.js";
+import {
+  BundleIdAssignment,
+  BundleIdAssignmentProvider,
+} from "./identifiers/BundleIdAssignment.js";
+import { ICloudContainer, ICloudContainerProvider } from "./identifiers/ICloudContainer.js";
+import { ServiceId, ServiceIdProvider } from "./identifiers/ServiceId.js";
+import { ServiceIdDomains, ServiceIdDomainsProvider } from "./identifiers/ServiceIdDomains.js";
+import { WebsitePushId, WebsitePushIdProvider } from "./identifiers/WebsitePushId.js";
+import { Key, KeyProvider } from "./keys/Key.js";
+import type { KeyKind } from "./keys/Keys.js";
+import { nativeOperations, type NativeOptions } from "./session/NativeSession.js";
+import { AppleWebApi, AppleWebError, webClient, type WebOptions } from "./session/Session.js";
 
 export { WebsitePushId };
-export type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
+export type { WebsitePushProps, WebsitePushRecord } from "./identifiers/WebsitePushApi.js";
 export { AppleWebApi, AppleWebError, webClient, type WebOptions };
-export type { AppTransferStatus } from "./AppTransfer.js";
+export type { AppTransferStatus } from "./apps/AppTransfer.js";
 export type {
   AgreementsStatus,
   AgreementContractMessage,
   DeveloperAgreement,
-} from "./Agreements.js";
-export type { BusinessAgreement } from "./BusinessAgreements.js";
+} from "./agreements/Agreements.js";
+export type { BusinessAgreement } from "./agreements/BusinessAgreements.js";
 export type { AppProps, AppRecord, WebAccount } from "./Iris.js";
 export type {
   BundleRecord,
   IdentifierKind,
   IdentifierProps,
   IdentifierRecord,
-} from "./Identifiers.js";
-export { Key, type KeyAttributes } from "./Key.js";
-export type { KeyProps } from "./KeyManagement.js";
-export type { KeyKind, KeyRecord } from "./Keys.js";
-export type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
-export type { DomainProps, DomainRecord } from "./DomainGraph.js";
+} from "./identifiers/Identifiers.js";
+export { Key, type KeyAttributes } from "./keys/Key.js";
+export type { KeyProps } from "./keys/KeyManagement.js";
+export type { KeyKind, KeyRecord } from "./keys/Keys.js";
+export type {
+  AssignmentLookup,
+  AssignmentProps,
+  AssignmentSummary,
+} from "./identifiers/Assignments.js";
+export type { DomainProps, DomainRecord } from "./identifiers/DomainGraph.js";
 export { AppGroup, BundleIdAssignment, ICloudContainer, ServiceId, ServiceIdDomains };
 
 function lookupKey(kind: KeyKind) {
@@ -102,75 +106,8 @@ export const ApiKey = { lookup: lookupKey("apiKey") };
 
 export class Providers extends Provider.ProviderCollection<Providers>()("AppStoreConnect.Web") {}
 
-// Only creation records ownership. A lookup or adoption must never grant removal rights.
-export type App = Resource<
-  "AppStoreConnect.Web.App",
-  AppProps,
-  AppRecord & { createdByProviderId?: number },
-  never,
-  Providers,
-  Pick<AppProps, "bundleId">
->;
-export const App = Resource<App>("AppStoreConnect.Web.App", { defaultRemovalPolicy: "retain" });
-
+export { App };
 const fail = (message: string) => Effect.fail(new AppleWebError({ message }));
-function validateApp(news: AppProps, output: AppRecord, olds?: AppProps) {
-  if (news.bundleId !== output.bundleId || news.sku !== output.sku)
-    return fail("Cannot change app bundle ID or SKU.");
-  if (
-    olds &&
-    (["name", "primaryLocale", "platform", "versionString", "companyName"] as const).some(
-      (key) => news[key] !== olds[key],
-    )
-  ) {
-    return fail(
-      "Web.App accepts creation settings only. Use public resources for subsequent changes.",
-    );
-  }
-  return Effect.void;
-}
-
-const AppProvider = () =>
-  Provider.effect(
-    App,
-    Effect.map(
-      AppleWebApi,
-      (client) =>
-        ({
-          stables: ["id", "bundleId", "sku"],
-          nuke: { skip: true },
-          lookup: ({ bundleId }) => client.findApp(bundleId),
-          read: Effect.fn(function* ({ olds, output }) {
-            if (output) {
-              const app = yield* client.getApp(output.id);
-              if (app.bundleId !== output.bundleId || app.sku !== output.sku)
-                return yield* fail("Apple app identity changed.");
-              return { ...app, createdByProviderId: output.createdByProviderId };
-            }
-            const match = yield* client.findApp(olds.bundleId);
-            return match ? Unowned(match) : undefined;
-          }),
-          diff: Effect.fn(function* ({ news, olds, output }) {
-            if (!output || !isResolved(news)) return undefined;
-            yield* validateApp(news, output, olds);
-            return { action: "noop" } as const;
-          }),
-          reconcile: Effect.fn(function* ({ news, olds, output }) {
-            if (!output) {
-              const app = yield* client.createApp(news);
-              return { ...app, createdByProviderId: client.providerId };
-            }
-            yield* validateApp(news, output, olds);
-            return output;
-          }),
-          delete: ({ olds, output, force }) =>
-            force
-              ? fail("Account-wide removal of App Store Connect apps is disabled.")
-              : client.removeApp(output, olds, output.createdByProviderId),
-        }) satisfies Provider.ProviderServiceInput<App>,
-    ),
-  );
-
 // The login wrapper supplies these values to its child process. An explicit configuration
 // remains independent of ambient account and team settings.
 const configuredWebClient = Effect.gen(function* () {
@@ -181,7 +118,7 @@ const configuredWebClient = Effect.gen(function* () {
   if (
     !Number.isSafeInteger(providerId) ||
     providerId <= 0 ||
-    (teamId && !/^[A-Z0-9]{10}$/.test(teamId))
+    (teamId && !/^[A-Z0-9]{10}$/u.test(teamId))
   ) {
     return yield* fail(
       "Check APPLE_PROVIDER_ID and APPLE_TEAM_ID against the confirmed web login.",

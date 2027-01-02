@@ -8,102 +8,92 @@ import {
   type Message,
   type Specification,
 } from "./openapi.ts";
+import { memberships } from "./resource-policy.ts";
 
 function document(spec: Specification, message?: Message) {
   const schema = spec.components.schemas[ref(jsonSchema(message))];
-  assert(schema, "Missing relationship document");
+  assert.ok(schema, "Missing relationship document");
   return schema;
 }
 
-// One owner per edge. Use individualTesters rather than a tester's potentially
-// inherited builds. Never infer membership lifecycles from a collection PATCH.
-const memberships: [string, string, string, string, string, string?][] = [
-  ["BetaGroupBetaTester", "v1/betaGroups", "betaTesters", "betaGroupId", "betaTesterId"],
-  ["BetaGroupBuild", "v1/betaGroups", "builds", "betaGroupId", "buildId", "hasAccessToAllBuilds"],
-  ["BuildIndividualTester", "v1/builds", "individualTesters", "buildId", "betaTesterId"],
-  [
-    "AppCustomProductPageLocalizationSearchKeyword",
-    "v1/appCustomProductPageLocalizations",
-    "searchKeywords",
-    "appCustomProductPageLocalizationId",
-    "appKeywordId",
-  ],
-  [
-    "AppStoreVersionLocalizationSearchKeyword",
-    "v1/appStoreVersionLocalizations",
-    "searchKeywords",
-    "appStoreVersionLocalizationId",
-    "appKeywordId",
-  ],
-  [
-    "GameCenterAppVersionCompatibilityVersion",
-    "v1/gameCenterAppVersions",
-    "compatibilityVersions",
-    "gameCenterAppVersionId",
-    "compatibilityVersionId",
-  ],
-  [
-    "GameCenterLeaderboardSetGameCenterLeaderboard",
-    "v2/gameCenterLeaderboardSets",
-    "gameCenterLeaderboards",
-    "gameCenterLeaderboardSetId",
-    "gameCenterLeaderboardId",
-  ],
-  [
-    "SubscriptionRetentionMessageOffer",
-    "v1/subscriptions",
-    "retentionMessageOffers",
-    "subscriptionId",
-    "retentionOfferId",
-  ],
-  ["UserVisibleApp", "v1/users", "visibleApps", "userId", "appId", "allAppsVisible"],
-];
+function membership(
+  spec: Specification,
+  [name, collection, relation, parent, member, automatic]: (typeof memberships)[number],
+) {
+  const path = `/${collection}/{id}`;
+  const route = spec.paths[`${path}/relationships/${relation}`];
+  assert.ok(route?.get && route.post && route.delete, name);
+  const endpoints = [route.get, route.post, route.delete];
+  let guard = "";
+  if (automatic !== undefined) {
+    const parentRead = spec.paths[path]?.get;
+    assert.ok(parentRead, path);
+    endpoints.push(parentRead);
+    guard = membershipGuard(name, parent, collection, automatic, parentRead.operationId);
+  }
+  const operations = endpoints.map((operation) => {
+    assert.ok(operation.operationId && operation.deprecated !== true, name);
+    return operation.operationId;
+  });
+  const response = document(spec, route.get.responses[200]);
+  assert.equal(field(response, "links").$ref, "#/components/schemas/PagedDocumentLinks");
+  const data = field(response, "data");
+  assert.equal(data.type, "array");
+  assert.ok(data.items);
+  const type = discriminator(data.items);
+  assert.deepEqual(field(data.items, "type").enum, [type]);
+  for (const operation of [route.post, route.delete]) {
+    assert.deepEqual(field(document(spec, operation.requestBody), "data"), data, name);
+  }
 
-export function relationships(spec: Specification) {
-  const edges = memberships.map(([name, collection, relation, parent, member, automatic]) => {
-    const path = `/${collection}/{id}`;
-    const parentType = collection.split("/")[1];
-    const route = spec.paths[`${path}/relationships/${relation}`];
-    assert(route?.get && route.post && route.delete, name);
-    const endpoints = [route.get, route.post, route.delete];
-    if (automatic) {
-      const parentRead = spec.paths[path]?.get;
-      assert(parentRead, path);
-      endpoints.push(parentRead);
-    }
-    const operations = endpoints.map((operation) => {
-      assert(operation.operationId && !operation.deprecated, name);
-      return operation.operationId;
-    });
-    const [list, add, remove, getParent] = operations;
-    const response = document(spec, route.get.responses[200]);
-    assert.equal(field(response, "links").$ref, "#/components/schemas/PagedDocumentLinks");
-    const data = field(response, "data");
-    assert.equal(data.type, "array");
-    assert(data.items);
-    const type = discriminator(data.items);
-    assert.deepEqual(field(data.items, "type").enum, [type]);
-    for (const operation of [route.post, route.delete]) {
-      assert.deepEqual(field(document(spec, operation.requestBody), "data"), data, name);
-    }
+  const source =
+    membershipSource(name, parent, member, type, route.get.operationId, guard) +
+    membershipProvider(
+      name,
+      parent,
+      member,
+      type,
+      route.post.operationId,
+      route.delete.operationId,
+    );
+  return { name, source, operations };
+}
 
-    const guard = automatic
-      ? `  const { data } = yield* client.call('${getParent}', {
+function membershipGuard(
+  name: string,
+  parent: string,
+  collection: string,
+  automatic: string,
+  getParent: string,
+) {
+  const parentType = collection.split("/")[1];
+  return `  const { data } = yield* client.call('${getParent}', {
     path: { id: ${parent} }, query: { 'fields[${parentType}]': ['${automatic}'] },
   });
   if (data?.type !== '${parentType}' || data.id !== ${parent} || data.attributes?.${automatic} !== false) {
     return yield* fail('${name} requires an explicit membership list (${automatic} must be false)');
   }
-`
-      : "";
-    const source = `import { Unowned } from 'alchemy/AdoptPolicy';
+`;
+}
+
+const relationshipImports = `import { Unowned } from 'alchemy/AdoptPolicy';
 import { isResolved } from 'alchemy/Diff';
 import * as Provider from 'alchemy/Provider';
 import { Resource } from 'alchemy/Resource';
 import { Effect } from 'effect';
 import { AppleApi } from '../../AppleApi.js';
 import type { AppleClient } from '../../client.js';
-import { linkageIds } from '../../Pagination.js';
+`;
+
+function membershipSource(
+  name: string,
+  parent: string,
+  member: string,
+  type: string,
+  list: string,
+  guard: string,
+) {
+  return `${relationshipImports}import { linkageIds } from '../../Pagination.js';
 import { fail, missing } from '../../ResourceState.js';
 import type { Providers } from '../../Providers.js';
 
@@ -135,7 +125,18 @@ ${guard}  const pages = client.pages('${list}', { path: { id: ${parent} } });
   if (ids.has(${member})) return membership;
 });
 
-export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleApi, client => ({
+`;
+}
+
+function membershipProvider(
+  name: string,
+  parent: string,
+  member: string,
+  type: string,
+  add: string,
+  remove: string,
+) {
+  return `export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleApi, client => ({
   stables: ['id', '${parent}', '${member}'],
   lookup: props => identity(props).pipe(Effect.flatMap(key => findMembership(client, key))),
   read: Effect.fn(function* ({ olds, output }) {
@@ -174,10 +175,11 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
   }),
 } satisfies Provider.ProviderServiceInput<${name}>)));
 `;
-    return { name, source, operations };
-  });
+}
+
+export function relationships(spec: Specification) {
   return [
-    ...edges,
+    ...memberships.map((edge) => membership(spec, edge)),
     assignment(
       spec,
       "AppStoreVersionBuild",
@@ -216,21 +218,14 @@ function assignment(
   target: string,
 ) {
   const route = spec.paths[`/v1/${collection}/{id}/relationships/${relation}`];
-  assert(route?.patch && route.get, name);
+  assert.ok(route?.patch && route.get, name);
   const data = (message?: Message) => field(document(spec, message), "data");
   const linkage = data(route.patch.requestBody);
   assert.deepEqual(linkage, data(route.get.responses[200]));
   assert.equal(linkage.type, "object");
   const type = discriminator(linkage);
   const operations = [route.get.operationId, route.patch.operationId];
-  const source = `import { Unowned } from 'alchemy/AdoptPolicy';
-import { isResolved } from 'alchemy/Diff';
-import * as Provider from 'alchemy/Provider';
-import { Resource } from 'alchemy/Resource';
-import { Effect } from 'effect';
-import { AppleApi } from '../../AppleApi.js';
-import type { AppleClient } from '../../client.js';
-import { fail } from '../../ResourceState.js';
+  const source = `${relationshipImports}import { fail } from '../../ResourceState.js';
 import type { Providers } from '../../Providers.js';
 
 type Lookup = { ${parent}: string };
@@ -246,7 +241,18 @@ const find = Effect.fn(function* (client: AppleClient, { ${parent} }: Lookup) {
   return { id: ${parent}, ${parent}, ${target}: data.id };
 });
 
-export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleApi, client => ({
+${assignmentProvider(name, parent, target, type, route.patch.operationId)}`;
+  return { name, source, operations };
+}
+
+function assignmentProvider(
+  name: string,
+  parent: string,
+  target: string,
+  type: string,
+  patch: string,
+) {
+  return `export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleApi, client => ({
   stables: ['id', '${parent}'],
   lookup: props => find(client, props),
   read: Effect.fn(function* ({ olds, output }) {
@@ -266,7 +272,7 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
     const live = yield* find(client, news);
     if (live?.${target} !== output?.${target}) return yield* fail('${name} changed since planning; review the new target');
     if (live?.${target} === news.${target}) return live;
-    yield* client.call('${operations[1]}', {
+    yield* client.call('${patch}', {
       path: { id: news.${parent} }, body: { data: { type: '${type}', id: news.${target} } },
     });
     const updated = yield* find(client, news);
@@ -276,5 +282,4 @@ export const ${name}Provider = () => Provider.effect(${name}, Effect.map(AppleAp
   delete: () => fail('Retain ${name}; clearing this relationship is not documented'),
 } satisfies Provider.ProviderServiceInput<${name}>)));
 `;
-  return { name, source, operations };
 }

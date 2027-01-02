@@ -11,46 +11,44 @@ import {
 
 // Only the reservation + uploadOperations + uploaded protocol. Builds and background
 // assets have their own delivery workflows and compound checksum requirements.
-export function uploadBindings(spec: Specification) {
+function* uploadProtocols(spec: Specification) {
   const schemas = spec.components.schemas;
   const resolve = (schema: Schema) => {
-    const result = schema.$ref ? schemas[ref(schema)] : schema;
-    assert(result, schema.$ref);
+    const result = schema.$ref === undefined ? schema : schemas[ref(schema)];
+    assert.ok(result, schema.$ref);
     return result;
   };
   const document = (message?: Message) => {
     const schema = message?.content?.["application/json"]?.schema;
     return schema && resolve(schema).properties?.data;
   };
-  const definitions = [];
-  const inputs = [];
   for (const [path, { post }] of Object.entries(spec.paths)) {
-    if (!post || post.deprecated) continue;
+    if (!post || post.deprecated === true) continue;
     const body = document(post.requestBody);
     const request = body?.properties;
     const attrs = request?.attributes;
     if (!attrs?.properties?.fileSize || !attrs.properties.fileName) continue;
     const item = spec.paths[path + "/{id}"];
-    assert(item?.get && item.patch && body && request, path);
+    assert.ok(item?.get && item.patch && body && request, path);
     const { get, patch } = item;
     const update = document(patch.requestBody);
-    assert(update, path);
+    assert.ok(update, path);
     const fields = field(update, "attributes").properties;
-    assert(fields, path);
+    assert.ok(fields, path);
     if (fields.sourceFileChecksums) continue;
-    const family = post.operationId.replace(/_createInstance$/, "");
+    const family = post.operationId.replace(/_createInstance$/u, "");
     const type = discriminator(body);
     const response = document(post.responses["201"]);
-    assert(response, family);
+    assert.ok(response, family);
     const record = resolve(response);
-    assert(fields.uploaded && get && !get.deprecated && !patch.deprecated, family);
+    assert.ok(fields.uploaded && get.deprecated !== true && patch.deprecated !== true, family);
     assert.deepEqual(field(update, "type").enum, [type]);
     assert.deepEqual(field(record, "type").enum, [type]);
     assert.equal(document(patch.responses["200"])?.$ref, response.$ref);
     assert.equal(document(get.responses["200"])?.$ref, response.$ref);
     const attributes = field(record, "attributes");
     const variants = attributes.oneOf ?? [attributes];
-    assert(
+    assert.ok(
       variants.some((variant) => {
         const shape = resolve(variant);
         return (shape.allOf ?? [shape]).some((part) => resolve(part).properties?.uploadOperations);
@@ -58,40 +56,55 @@ export function uploadBindings(spec: Specification) {
       "Unknown upload protocol: " + family,
     );
 
-    const parents: { name: string; target: string; key: string }[] = [];
-    let placements = false;
-    for (const [name, relation] of Object.entries(request.relationships?.properties ?? {})) {
-      const data = field(relation, "data");
-      if (name === "placements") {
-        assert(data.items);
-        assert.equal(discriminator(data.items), "appAssetLibraryPlacements");
-        placements = true;
-      } else {
-        const target = discriminator(data);
-        parents.push({ name, target, key: name + "Id" });
-      }
+    yield { family, type, post, patch, get, fields, request, attrs, resolve };
+  }
+}
+
+function uploadParents(relationships?: Schema) {
+  const parents: { name: string; target: string; key: string }[] = [];
+  let placements = false;
+  for (const [name, relation] of Object.entries(relationships?.properties ?? {})) {
+    const data = field(relation, "data");
+    if (name === "placements") {
+      assert.ok(data.items);
+      assert.equal(discriminator(data.items), "appAssetLibraryPlacements");
+      placements = true;
+    } else {
+      const target = discriminator(data);
+      parents.push({ name, target, key: name + "Id" });
     }
-    if (parents.length === 1) assert.deepEqual(request.relationships?.required, [parents[0]!.name]);
-    if (parents.length > 1)
-      assert.deepEqual(
-        parents.map((parent) => parent.name),
-        ["localization", "version"],
-      );
-    const owner = parents
-      .map(
-        (parent) =>
-          `{ ${parents.map((other) => (other === parent ? `${other.key}: string` : `${other.key}?: never`)).join("; ")} }`,
-      )
-      .join(" | ");
-    const extra = Object.keys(attrs.properties).filter(
+  }
+  if (parents.length === 1) assert.deepEqual(relationships?.required, [parents[0]!.name]);
+  if (parents.length > 1)
+    assert.deepEqual(
+      parents.map((parent) => parent.name),
+      ["localization", "version"],
+    );
+  const owner = parents
+    .map(
+      (parent) =>
+        `{ ${parents.map((other) => (other === parent ? `${other.key}: string` : `${other.key}?: never`)).join("; ")} }`,
+    )
+    .join(" | ");
+  return { parents, placements, owner };
+}
+
+export function uploadBindings(spec: Specification) {
+  const definitions = [];
+  const inputs = [];
+  for (const { family, type, post, patch, get, fields, request, attrs, resolve } of uploadProtocols(
+    spec,
+  )) {
+    const { parents, placements, owner } = uploadParents(request.relationships);
+    const extra = Object.keys(attrs.properties ?? {}).filter(
       (k) => !["fileName", "fileSize"].includes(k),
     );
-    const required = extra.filter((k) => attrs.required?.includes(k));
+    const required = extra.filter((k) => attrs.required?.includes(k) === true);
     const checks = Object.fromEntries(extra.map((k) => [k, resolve(field(attrs, k)).enum ?? null]));
     const props = ["AssetFile"];
     if (owner) props.push(`(${owner})`);
     if (placements) props.push("{ placementIds?: readonly string[] }");
-    if (extra.length)
+    if (extra.length > 0)
       props.push(
         `Omit<RequestFor<'${post.operationId}'>['body']['data']['attributes'], 'fileName' | 'fileSize'>`,
       );
@@ -104,7 +117,7 @@ export function uploadBindings(spec: Specification) {
       "  },",
     );
   }
-  assert(inputs.length > 0);
+  assert.ok(inputs.length > 0);
   return [
     "import type { RequestFor } from '../client.js';",
     "",

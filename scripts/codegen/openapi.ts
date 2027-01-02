@@ -64,7 +64,7 @@ export type Route = [
 export function* operationsOf(item: PathItem) {
   for (const [method, operation] of Object.entries<Operation | Parameter[]>(item)) {
     if (method === "parameters") continue;
-    assert(
+    assert.ok(
       !Array.isArray(operation) && ["get", "post", "patch", "delete"].includes(method),
       method,
     );
@@ -74,24 +74,24 @@ export function* operationsOf(item: PathItem) {
 
 export function ref(schema: Schema) {
   const name = schema.$ref?.split("/").at(-1);
-  assert(name, "Expected a schema reference");
+  assert.ok(name !== undefined && name !== "", "Expected a schema reference");
   return name;
 }
 
 export function field(schema: Schema, name: string) {
   const property = schema.properties?.[name];
-  assert(property, `Missing schema property: ${name}`);
+  assert.ok(property, `Missing schema property: ${name}`);
   return property;
 }
 
 export function discriminator(schema: Schema) {
   const type = field(schema, "type").enum?.[0];
-  assert(type, "Missing resource type");
+  assert.ok(type !== undefined && type !== "", "Missing resource type");
   return type;
 }
 
 export function jsonSchema(message?: Message) {
   const schema = message?.content?.["application/json"]?.schema;
-  assert(schema, "Expected an application/json schema");
+  assert.ok(schema, "Expected an application/json schema");
   return schema;
 }

@@ -4,7 +4,7 @@ import * as Alchemist from "alchemy/Alchemist";
 import { Effect } from "effect";
 
 const identifier = process.argv[2]?.trim();
-if (!identifier || process.argv.length !== 3) {
+if (identifier === undefined || identifier === "" || process.argv.length !== 3) {
   console.error("Usage: node examples/web-plan.ts <existing-services-identifier>");
   process.exit(1);
 }
