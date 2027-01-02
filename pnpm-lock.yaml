@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 catalogs:
-  default:
+  auth:
     tough-cookie:
       specifier: 6.1.1
       version: 6.1.1
@@ -222,7 +222,7 @@ importers:
   .:
     dependencies:
       tough-cookie:
-        specifier: 'catalog:'
+        specifier: catalog:auth
         version: 6.1.1
     devDependencies:
       '@types/node':
