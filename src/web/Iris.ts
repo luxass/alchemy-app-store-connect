@@ -153,18 +153,18 @@ export function iris(browser: AppleTransport, account: WebAccount) {
     const paging = meta && object(meta).paging;
     if (
       !Array.isArray(data) ||
-      data.length > 1 ||
       (links && object(links).next) ||
       (paging &&
         (object(paging).nextCursor ||
+          (object(paging).offset !== undefined && object(paging).offset !== 0) ||
           (object(paging).total !== undefined && object(paging).total !== data.length)))
     ) {
-      throw new WebFailure("Incomplete or ambiguous Apple app lookup.");
+      throw new WebFailure("Incomplete Apple app lookup.");
     }
-    if (!data.length) return undefined;
-    const app = appRecord(data[0]);
-    if (app.bundleId !== bundleId) throw new WebFailure("Apple returned a different bundle ID.");
-    return app;
+    // Iris can return sibling identifiers for the same filter. Never choose by position.
+    const matches = data.map(appRecord).filter((app) => app.bundleId === bundleId);
+    if (matches.length > 1) throw new WebFailure("Multiple Apple apps match this exact bundle ID.");
+    return matches[0];
   }
   async function get(id: string) {
     if (!/^\d+$/.test(field(id))) throw new WebFailure("Invalid app ID.");
