@@ -4,7 +4,11 @@ import { basename, dirname, isAbsolute } from "node:path";
 
 import { Context, Data, Effect } from "effect";
 
+import type { AgreementsStatus } from "./Agreements.js";
+import type { AppTransferStatus } from "./AppTransfer.js";
 import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
+import type { DestroyDeveloperKey } from "./DestroyDeveloperKey.js";
 import type { DomainProps, DomainRecord } from "./DomainGraph.js";
 import type {
   BundleRecord,
@@ -13,8 +17,11 @@ import type {
   IdentifierRecord,
 } from "./Identifiers.js";
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from "./Iris.js";
+import type { KeyProps } from "./KeyManagement.js";
 import type { KeyKind, KeyRecord } from "./Keys.js";
+import type { NativeRequest, nativeOperations } from "./NativeSession.js";
 import type { WebRequest, WebResult } from "./Operations.js";
+import type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
 
 export class AppleWebError extends Data.TaggedError("AppleWebError")<{ message: string }> {}
 
@@ -85,10 +92,21 @@ function send<T extends WebResult>(
   });
 }
 
-export function webClient(options: WebOptions) {
-  const run = <T extends WebResult>(operation: WebRequest) =>
+export function webClient(options: WebOptions, native?: ReturnType<typeof nativeOperations>) {
+  const run = <T extends WebResult>(operation: NativeRequest) =>
     Effect.tryPromise({
       try: async (signal) => {
+        if (native) return (await native(operation, signal)) as T;
+        if (operation.operation === "destroyDeveloperKey" || operation.operation === "removeApp")
+          throw new WebFailure("App and key removal require native Apple login.");
+        if (!options.providerId)
+          throw new WebFailure(
+            "Configure an AppStoreConnect profile or set APPLE_ACCOUNT and APPLE_PROVIDER_ID for private Apple resources.",
+          );
+        if (operation.operation === "createKey" && operation.props.privateKey !== undefined)
+          throw new WebFailure(
+            "Use native login for a declared key directory. Browser login prompts for the directory separately.",
+          );
         const socket = await verifySocket(options.socket ?? process.env.APPLE_WEB_SOCKET);
         return send<T>(socket, options, operation, signal);
       },
@@ -97,7 +115,9 @@ export function webClient(options: WebOptions) {
           message:
             error instanceof WebFailure
               ? error.message
-              : "Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.",
+              : native
+                ? "Native Apple request failed. Check Apple before retrying a write."
+                : "Apple web session unavailable. Check App Store Connect before retrying and run apple-web login.",
         }),
     });
   const listBundleIds = () => run<BundleRecord[]>({ operation: "listBundleIds" });
@@ -106,8 +126,23 @@ export function webClient(options: WebOptions) {
   const listKeys = (kind: KeyKind) => run<KeyRecord[]>({ operation: "listKeys", kind });
   return {
     teamId: options.teamId,
+    providerId: options.providerId,
+    findManagedKey: (props: KeyProps) =>
+      run<{ keyId: string | null }>({ operation: "findManagedKey", props }).pipe(
+        Effect.map(({ keyId }) => keyId),
+      ),
+    createKey: (props: KeyProps) =>
+      run<{ keyId: string }>({ operation: "createKey", props }).pipe(
+        Effect.map(({ keyId }) => keyId),
+      ),
+    getAgreementsStatus: () => run<AgreementsStatus>({ operation: "getAgreementsStatus" }),
+    listBusinessAgreements: () => run<BusinessAgreement[]>({ operation: "listBusinessAgreements" }),
     findApp: (bundleId: string) => run<AppRecord | undefined>({ operation: "find", bundleId }),
+    getAppTransferStatus: (appId: string) =>
+      run<AppTransferStatus>({ operation: "getAppTransferStatus", appId }),
     getApp: (id: string) => run<AppRecord>({ operation: "get", id }),
+    removeApp: (app: AppRecord, props: AppProps, createdByProviderId?: number) =>
+      run<boolean>({ operation: "removeApp", app, props, createdByProviderId }).pipe(Effect.asVoid),
     createApp: (props: AppProps) => run<AppRecord>({ operation: "create", props }),
     getServiceIdDomains: (serviceId: string) =>
       run<DomainRecord>({ operation: "getServiceIdDomains", serviceId }),
@@ -133,6 +168,10 @@ export function webClient(options: WebOptions) {
           return Effect.succeed(matches.at(0));
         }),
       ),
+    listWebsitePushIds: () => run<WebsitePushRecord[]>({ operation: "listWebsitePushIds" }),
+    getWebsitePushId: (id: string) => run<WebsitePushRecord>({ operation: "getWebsitePushId", id }),
+    createWebsitePushId: (props: WebsitePushProps) =>
+      run<WebsitePushRecord>({ operation: "createWebsitePushId", props }),
     listIdentifiers,
     findIdentifier: (kind: IdentifierKind, identifier: string) =>
       listIdentifiers(kind).pipe(
@@ -140,6 +179,8 @@ export function webClient(options: WebOptions) {
       ),
     createIdentifier: (kind: IdentifierKind, props: IdentifierProps) =>
       run<IdentifierRecord>({ operation: "createIdentifier", kind, props }),
+    destroyDeveloperKey: (request: Omit<DestroyDeveloperKey, "operation">) =>
+      run<boolean>({ ...request, operation: "destroyDeveloperKey" }).pipe(Effect.asVoid),
     listKeys,
     findKey: (kind: KeyKind, id: string) =>
       listKeys(kind).pipe(Effect.map((rows) => rows.find((row) => row.id === id))),

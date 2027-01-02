@@ -103,8 +103,14 @@ export class AppleClient {
   readonly #token;
   readonly #fetch: typeof fetch;
 
-  constructor(credentials: AppleCredentials, fetcher: typeof fetch = fetch) {
-    this.#token = makeToken(credentials);
+  constructor(
+    credentials: AppleCredentials | Effect.Effect<AppleCredentials>,
+    fetcher: typeof fetch = fetch,
+  ) {
+    let token: ReturnType<typeof makeToken> | undefined;
+    this.#token = Effect.isEffect(credentials)
+      ? Effect.flatMap(credentials, (resolved) => (token ??= makeToken(resolved)))
+      : makeToken(credentials);
     this.#fetch = fetcher;
   }
 

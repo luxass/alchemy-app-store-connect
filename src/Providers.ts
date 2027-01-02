@@ -10,10 +10,20 @@ import { BundleId, BundleIdProvider } from "./BundleId.js";
 import { BundleIdCapability, BundleIdCapabilityProvider } from "./BundleIdCapability.js";
 import { AppleClient, type AppleCredentials } from "./client.js";
 import * as Generated from "./generated/Providers.js";
+import { integratedProviders } from "./web/index.js";
+import type { NativeOptions } from "./web/NativeSession.js";
+
+export interface AppleProviderOptions {
+  credentials?: AppleCredentials | AppleClient;
+  login?: NativeOptions;
+}
 
 export class Providers extends Provider.ProviderCollection<Providers>()("AppStoreConnect") {}
 
-export function providers(credentials?: AppleCredentials | AppleClient) {
+export function providers(input?: AppleCredentials | AppleClient | AppleProviderOptions) {
+  const options =
+    input instanceof AppleClient || (input && "type" in input) ? { credentials: input } : input;
+  const credentials = options?.credentials;
   const client =
     credentials === undefined
       ? Layer.effect(AppleApi, configuredClient).pipe(Layer.orDie)
@@ -44,5 +54,6 @@ export function providers(credentials?: AppleCredentials | AppleClient) {
       ...Generated.providers(),
     ]),
     Layer.provideMerge(client),
+    Layer.merge(integratedProviders(options?.login)),
   );
 }

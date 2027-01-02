@@ -11,34 +11,48 @@ import { createInterface } from "node:readline/promises";
 
 import { Effect } from "effect";
 
+import { getAgreementsStatus, runAgreementCommand } from "./Agreements.js";
 import { openBrowser } from "./Browser.js";
+import { businessAgreements } from "./BusinessAgreements.js";
 import {
   checkAccount,
   currentAccount,
+  teamRoles,
   iris,
   webAccount,
   WebFailure,
   type WebAccount,
 } from "./Iris.js";
-import { createDeveloperKey, revokeDeveloperKey } from "./Keys.js";
+import { keyDirectory } from "./KeyFiles.js";
+import { keyManagement, type KeyApproval } from "./KeyManagement.js";
+import { revokeDeveloperKey } from "./Keys.js";
+import { withNativeSession } from "./NativeSessionStore.js";
 import { webOperations } from "./Operations.js";
 import { developerPortal, developerTeams, type Portal } from "./Portal.js";
 import { clearSavedProfile, openSavedProfile, profileStatus } from "./Profile.js";
 import { webClient, type AppleWebError } from "./Session.js";
+import { websitePushApi } from "./WebsitePushApi.js";
 
 const help = `Usage: apple-web login [--persist] [--allow-app-creation] [--developer [--debug] [--allow-identifier-creation] [--allow-assignments] [--allow-service-id-domains]] [-- command ...]
-       apple-web status | logout
+       apple-web status | logout | native-logout
+       apple-web app-transfer-status
+       apple-web agreements-status | download-agreement | accept-agreements
+       apple-web business-agreements | accept-business-agreement
        apple-web check [--developer [--details]]
-       apple-web create-team-key | revoke-team-key
-       apple-web create-apns-key | revoke-apns-key
-       apple-web create-sign-in-key | revoke-sign-in-key
+       apple-web login [--developer] --allow-key-creation
+       apple-web create-team-key | download-team-key | revoke-team-key
+       apple-web create-individual-key | revoke-individual-key
+       apple-web create-apns-key | download-apns-key | revoke-apns-key
+       apple-web create-sign-in-key | download-sign-in-key | revoke-sign-in-key
+       apple-web delete-website-push-id
 
 Login opens a temporary Chrome or Chromium window. Sign in directly with Apple.
 Check uses the running session and prints counts, not resource names or key IDs.
 Login is read-only by default. Keep this terminal open or run a trusted command after --.
 --persist reuses a dedicated local browser profile. Status checks local storage, not Apple.
 Logout removes that profile after login stops. It does not revoke sessions at Apple.
-Key commands require separate confirmation and never download private keys.`;
+Use a second terminal for key deployments. Confirm each creation in this terminal.
+Keys are saved once to an existing private directory (0700). Never share .p8 files.`;
 
 async function runWithSession(
   command: string[],
@@ -108,9 +122,28 @@ async function serve(
       }
       const message = JSON.parse(body);
       checkAccount(account, webAccount(message.account));
+      if (
+        message.operation?.operation === "createKey" &&
+        message.operation.props?.privateKey !== undefined
+      )
+        throw new WebFailure("A socket request cannot select a private key directory.");
       const task = queue.then(async () => {
         if (res.destroyed || signal.aborted) return;
-        const value = await run(message.operation, message.teamId);
+        const disconnected = new AbortController();
+        res.once("close", () => disconnected.abort());
+        const value = await run(
+          message.operation,
+          message.teamId,
+          AbortSignal.any([signal, disconnected.signal]),
+        );
+        if (
+          message.operation.operation === "createKey" &&
+          value &&
+          typeof value === "object" &&
+          "keyId" in value &&
+          value.keyId
+        )
+          console.log(`Created key ${value.keyId} and saved its private file.`);
         res.end(JSON.stringify({ value }));
       });
       queue = task.catch(() => {});
@@ -145,43 +178,91 @@ async function serve(
   } finally {
     server.close();
     server.closeAllConnections();
+    await queue;
   }
 }
 
-async function manageDeveloperKey(
-  portal: Portal,
+async function manageKey(
+  api: ReturnType<typeof iris>,
+  portal: Portal | undefined,
   action: string,
-  kind: "apnsKey" | "signInKey",
+  kind: string,
   ask: (label: string) => Promise<string>,
+  approve: KeyApproval,
 ) {
+  const keys = keyManagement(api, portal, approve);
   if (action === "create") {
-    const name = await ask("Developer key name: ");
-    const bundleId =
-      kind === "signInKey"
-        ? await ask("Primary app’s opaque bundle resource ID (not the bundle identifier): ")
-        : undefined;
-    const scope =
-      kind === "apnsKey"
-        ? "team-wide APNs access to sandbox and production"
-        : "Sign in with Apple access for the selected bundle";
-    if (
-      (await ask(`Grant ${scope} on team ${portal.teamId}? Type CREATE to proceed: `)) !== "CREATE"
-    )
-      return;
-    const id = await createDeveloperKey(portal, kind, name, bundleId);
-    console.log(`Created key ${id}. Download it directly from the Developer portal.`);
-  } else {
-    const id = await ask("Developer key ID: ");
-    if (!/^[a-zA-Z0-9]+$/.test(id)) throw new WebFailure("Invalid developer key ID.");
-    if (
-      (await ask(
-        `Permanent revocation on team ${portal.teamId}. Type REVOKE ${id} to proceed: `,
-      )) !== `REVOKE ${id}`
-    )
-      return;
-    await revokeDeveloperKey(portal, kind, id);
-    console.log("Verified key revocation.");
+    let createdId: string;
+    if (kind === "individual") {
+      createdId = await keys.create({
+        kind: "individualApiKey",
+        userId: await ask("Your App Store Connect user UUID: "),
+      });
+    } else {
+      const name = await ask("Key name: ");
+      if (kind === "team") {
+        const input = (await ask("Role (e.g. DEVELOPER): ")).toUpperCase();
+        const role = teamRoles.find((value) => value === input);
+        if (!role) throw new WebFailure("Unsupported team API key role.");
+        createdId = await keys.create({ kind: "apiKey", name, role });
+      } else if (kind === "apns") {
+        const scope = (await ask("APNs scope (team or topic): ")).toLowerCase();
+        if (scope === "team") {
+          createdId = await keys.create({ kind: "apnsKey", name });
+        } else if (scope === "topic") {
+          const bundleIds = (await ask("Opaque bundle resource IDs (comma-separated): "))
+            .split(",")
+            .map((id) => id.trim());
+          const environment = (
+            await ask("APNs environment (production or sandbox): ")
+          ).toLowerCase();
+          if (environment !== "production" && environment !== "sandbox")
+            throw new WebFailure("Expected production or sandbox.");
+          createdId = await keys.create({ kind: "apnsKey", name, bundleIds, environment });
+        } else {
+          throw new WebFailure("Expected team or topic for the APNs scope.");
+        }
+      } else {
+        createdId = await keys.create({
+          kind: "signInKey",
+          name,
+          bundleId: await ask("Primary app’s opaque bundle resource ID: "),
+        });
+      }
+    }
+    console.log(`Created key ${createdId} and saved its private file.`);
+    return;
   }
+  const id = await ask("Active key ID: ");
+  if (!/^[a-zA-Z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid key ID.");
+  const developerKind = kind === "apns" ? "apnsKey" : "signInKey";
+  if (action === "download") {
+    const directory = await keyDirectory(
+      await ask("Absolute path to a private directory outside the repository: "),
+    );
+    if (
+      (await ask(`This consumes the one-time download. Type DOWNLOAD ${id} to proceed: `)) !==
+      `DOWNLOAD ${id}`
+    )
+      throw new WebFailure("Download not confirmed.");
+    await keys.download(kind === "team" ? "apiKey" : developerKind, id, directory);
+    console.log(`Saved AuthKey_${id}.p8.`);
+    return;
+  }
+  if ((await ask(`Revocation is permanent. Type REVOKE ${id} to proceed: `)) !== `REVOKE ${id}`)
+    throw new WebFailure("Revocation not confirmed.");
+  if (kind === "individual") {
+    const userId = await ask("Your App Store Connect user UUID: ");
+    const active = (await api.individualKeys(userId)).filter((key) => key.isActive);
+    if (active.length !== 1 || active[0]?.id !== id)
+      throw new WebFailure("Expected your active individual key ID.");
+    await api.updateIndividualKey(id, { isActive: false });
+  } else if (kind === "team") {
+    await api.revokeTeamKey(id);
+  } else if (portal) {
+    await revokeDeveloperKey(portal, developerKind, id);
+  } else throw new WebFailure("Missing Developer team.");
+  console.log("Apple accepted the key revocation.");
 }
 
 const count = (rows: readonly unknown[]) => String(rows.length);
@@ -227,6 +308,7 @@ async function checkAccess(
   if (!developer) return;
   const bundles = await inspect("Bundle IDs", client.listBundleIds(), count);
   await inspect("App Groups", client.listIdentifiers("appGroup"), count);
+  await inspect("Website Push IDs", client.listWebsitePushIds(), count);
   const services = await inspect("Services IDs", client.listIdentifiers("serviceId"), count);
   await inspect("iCloud containers", client.listIdentifiers("iCloudContainer"), count);
   await inspect("APNs keys", client.listKeys("apnsKey"), count);
@@ -280,9 +362,38 @@ async function main(args: string[]) {
     console.log("Use apple-web check with a running login to verify Apple access.");
     return;
   }
+  if (command === "native-logout" && !flags.length) {
+    const account = webAccount({
+      account: process.env.APPLE_ACCOUNT,
+      providerId: Number(process.env.APPLE_PROVIDER_ID),
+    });
+    await withNativeSession(account, (cache) => cache.clear());
+    console.log(
+      "Removed the local Apple session for this account and provider. This does not revoke sessions at Apple.",
+    );
+    return;
+  }
   const persist = flags.includes("--persist");
-  const developerKey = /^(create|revoke)-(apns|sign-in)-key$/.exec(command);
-  const developer = flags.includes("--developer") || !!developerKey;
+  const program = ["agreements-status", "download-agreement", "accept-agreements"].includes(
+    command,
+  );
+  const business = command === "business-agreements" || command === "accept-business-agreement";
+  const keyCommand = /^(create|download|revoke)-(team|individual|apns|sign-in)-key$/.exec(command);
+  if (command === "download-individual-key")
+    throw new WebFailure(
+      "Individual keys are generated locally. Apple does not have a private copy.",
+    );
+  const developerKey = keyCommand?.[2] === "apns" || keyCommand?.[2] === "sign-in";
+  const deleteWebsitePush = command === "delete-website-push-id";
+  const developer = program || deleteWebsitePush || flags.includes("--developer") || developerKey;
+  const allowKeyCreation = flags.includes("--allow-key-creation");
+  if (
+    allowKeyCreation &&
+    (child || flags.some((flag) => flag !== "--developer" && flag !== "--allow-key-creation"))
+  )
+    throw new WebFailure(
+      "Use a separate login terminal with --allow-key-creation and optionally --developer. No child commands or other permissions.",
+    );
   const permissions = {
     createApps: flags.includes("--allow-app-creation"),
     createIdentifiers: flags.includes("--allow-identifier-creation"),
@@ -304,6 +415,7 @@ async function main(args: string[]) {
             "--developer",
             "--debug",
             "--persist",
+            "--allow-key-creation",
             "--allow-app-creation",
             "--allow-identifier-creation",
             "--allow-assignments",
@@ -319,7 +431,11 @@ async function main(args: string[]) {
       throw new WebFailure(help);
   } else if (
     flags.length ||
-    (!developerKey && !["logout", "create-team-key", "revoke-team-key"].includes(command))
+    (!business &&
+      !program &&
+      !deleteWebsitePush &&
+      !keyCommand &&
+      !["logout", "app-transfer-status"].includes(command))
   )
     throw new WebFailure(help);
   if (!stdin.isTTY || !stdout.isTTY || process.platform === "win32")
@@ -385,6 +501,18 @@ async function main(args: string[]) {
       if ((await ask("Confirm by typing the numeric provider ID: ")) !== String(account.providerId))
         throw new WebFailure("Provider not confirmed.");
       const api = iris(browser, account);
+      if (command === "app-transfer-status") {
+        const appId = await ask("Numeric App Store Connect app ID: ");
+        console.log(JSON.stringify(await api.transferStatus(appId)));
+        return;
+      }
+      const contracts = businessAgreements(browser, account);
+      if (business) {
+        const result =
+          command === "business-agreements" ? await contracts.list() : await contracts.accept(ask);
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
       let portal: Portal | undefined;
       if (developer) {
         await ask(
@@ -405,16 +533,64 @@ async function main(args: string[]) {
         }
         const writable =
           permissions.createIdentifiers || permissions.addAssignments || permissions.replaceDomains;
-        const access = developerKey ? "keys" : writable ? "identifiers" : "read";
+        const access =
+          command === "accept-agreements"
+            ? "agreements"
+            : deleteWebsitePush
+              ? "deleteWebsitePush"
+              : developerKey || allowKeyCreation
+                ? "keys"
+                : writable
+                  ? "identifiers"
+                  : "read";
         portal = developerPortal(browser, account, teamId, access);
       }
-      if (developerKey && portal) {
-        await manageDeveloperKey(
-          portal,
-          developerKey[1]!,
-          developerKey[2] === "apns" ? "apnsKey" : "signInKey",
-          ask,
+      if (deleteWebsitePush && portal) {
+        const website = websitePushApi(portal);
+        const id = await ask("Opaque Website Push resource ID: ");
+        const entry = await website.get(id);
+        if (
+          (await ask(
+            `Delete ${JSON.stringify(entry.identifier)} from team ${portal.teamId}? Type DELETE ${id} to proceed: `,
+          )) !== `DELETE ${id}`
+        )
+          throw new WebFailure("Website Push ID deletion not confirmed.");
+        await website.delete(id, entry.identifier);
+        console.log("Verified Website Push ID deletion.");
+        return;
+      }
+      if (program && portal) {
+        const result =
+          command === "agreements-status"
+            ? await getAgreementsStatus(portal)
+            : await runAgreementCommand(
+                portal,
+                command === "download-agreement" ? "download" : "accept",
+                ask,
+              );
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      const approveKey: KeyApproval = async (description, requestSignal) => {
+        const signal = requestSignal ?? controller.signal;
+        signal.throwIfAborted();
+        const prompt = async (label: string) => (await terminal.question(label, { signal })).trim();
+        const output = await keyDirectory(
+          await prompt("Absolute path to a private directory outside the repository: "),
         );
+        const target = portal
+          ? `provider ${account.providerId}, team ${portal.teamId}`
+          : `provider ${account.providerId}`;
+        if (
+          (await prompt(
+            `Create ${description} (${target}) and save the one-time .p8 in ${JSON.stringify(output)}? Type CREATE to proceed: `,
+          )) !== "CREATE"
+        )
+          throw new WebFailure("Key creation not confirmed.");
+        return output;
+      };
+      if (keyCommand) {
+        await manageKey(api, portal, keyCommand[1]!, keyCommand[2]!, ask, approveKey);
       } else if (command === "login") {
         const bundleId = await ask(
           "Optional: enter an existing bundle ID to verify read access, or press Enter to skip: ",
@@ -437,40 +613,19 @@ async function main(args: string[]) {
         await serve(
           socket,
           account,
-          webOperations(api, portal, permissions),
+          webOperations(
+            api,
+            portal,
+            permissions,
+            contracts.list,
+            allowKeyCreation ? approveKey : undefined,
+          ),
           access,
           controller.signal,
           child
             ? () => runWithSession(child, socket, account, portal?.teamId, controller.signal)
             : undefined,
         );
-      } else if (command === "create-team-key") {
-        const nickname = await ask("Team key name: ");
-        const role = (await ask("Role (e.g. DEVELOPER): ")).toUpperCase();
-        if (
-          (await ask(
-            `Grant ${JSON.stringify(role)} access to ALL apps? Type CREATE to proceed: `,
-          )) !== "CREATE"
-        )
-          return;
-        const id = await api.createTeamKey(nickname, role).catch((error) => {
-          if (error instanceof WebFailure)
-            throw new WebFailure(`${error.message} Check Integrations before retrying.`);
-          throw error;
-        });
-        console.log(
-          `Created team key ${id}. Download it directly from Apple under Users and Access > Integrations.`,
-        );
-      } else {
-        const id = await ask("Active team key ID: ");
-        if (
-          (await ask(
-            `Revocation is permanent. Type REVOKE ${JSON.stringify(id)} without quotes to proceed: `,
-          )) !== `REVOKE ${id}`
-        )
-          return;
-        await api.revokeTeamKey(id);
-        console.log("Apple accepted the team key revocation.");
       }
     } finally {
       stop();
@@ -480,6 +635,8 @@ async function main(args: string[]) {
     if (error instanceof Error && error.name === "AbortError") return;
     throw error;
   } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
     terminal.close();
     await saved?.release();
     if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });

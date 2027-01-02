@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 
+import { agreementDocumentRequest } from "./Agreements.js";
 import { WebFailure } from "./Iris.js";
 
 const origin = "https://appstoreconnect.apple.com";
@@ -27,33 +28,81 @@ declare const location: Pick<URL, "origin" | "pathname">;
 
 type KeyMetadata = { type: string; id: string; attributes?: Record<string, unknown> };
 
-// Runs in an isolated world on the Apple tab. The browser handles cookies and redirects
-// to login are rejected. No cookie, password or verification code crosses the pipe.
-async function request(path: string, method: string, body?: object) {
-  if (location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
-  const keys = path.startsWith("/iris/v1/apiKeys");
-  const response = await fetch(path, {
+export type AppleRequestSender = (path: string, init: RequestInit) => Promise<Response>;
+
+export interface PortalState {
+  csrf?: string;
+  csrfTime?: string;
+}
+
+// Both request functions are serialized into the isolated tab. Keep them self-contained
+// so Node can inject a sender and use the same response allowlists without evaluating code.
+export async function connectRequest(
+  path: string,
+  method: string,
+  body?: object,
+  send?: AppleRequestSender,
+) {
+  if (!send && location.origin !== "https://appstoreconnect.apple.com") return { status: 401 };
+  const business =
+    /^\/WebObjects\/iTunesConnect\.woa\/ra\/v1\/contentProviders\/([A-Za-z0-9_-]+)\//u.exec(
+      path,
+    )?.[1];
+  const individual = path.startsWith("/iris/v2/apiKeys");
+  const keys = individual || path.startsWith("/iris/v1/apiKeys");
+  const response = await (send ?? fetch)(path, {
     method,
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    referrer: keys ? "https://appstoreconnect.apple.com/access/integrations/api" : undefined,
+    referrer: business
+      ? "https://appstoreconnect.apple.com/business"
+      : individual
+        ? "https://appstoreconnect.apple.com/access/integrations/api/individual-keys"
+        : keys
+          ? "https://appstoreconnect.apple.com/access/integrations/api"
+          : undefined,
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       "X-Requested-With": "XMLHttpRequest",
       ...(keys && { "X-CSRF-ITC": "[asc-ui]" }),
+      ...(business && {
+        "X-CSRF-ITC": "agreements-ui",
+        "X-Connect-Team-Type": "PURPLESOFTWARE",
+        "X-Connect-Team-ID": business,
+      }),
     },
-    signal: AbortSignal.timeout(25_000),
+    signal: send ? undefined : AbortSignal.timeout(25_000),
     body: JSON.stringify(body),
   });
   const status = response.status;
+  // Only the primary availability lookup can mean “not configured”. A bare
+  // 404 or a missing related collection must still block removal.
+  if (
+    send &&
+    method === "GET" &&
+    status === 404 &&
+    /^\/iris\/v1\/apps\/\d+\/appAvailabilityV2$/u.test(path)
+  ) {
+    const error = (await response.json().catch(() => null)) as {
+      errors?: { status?: string; code?: string }[];
+    } | null;
+    if (
+      error &&
+      !Object.hasOwn(error, "data") &&
+      Array.isArray(error.errors) &&
+      error.errors.length > 0 &&
+      error.errors.every((e) => e?.code === "NOT_FOUND" && e.status === "404")
+    )
+      return { status: 200, result: { data: null } };
+  }
   if (!response.ok || status === 204) return { status };
-  if (method === "PATCH") return { status };
+  if (method === "PATCH" || ((individual || business) && method === "POST")) return { status };
   const result = (await response.json()) as {
     user?: { emailAddress?: string };
-    provider?: { providerId?: string | number };
+    provider?: { providerId?: string | number; publicProviderId?: string };
     data: KeyMetadata | KeyMetadata[];
     links?: unknown;
     meta?: unknown;
@@ -61,11 +110,30 @@ async function request(path: string, method: string, body?: object) {
   if (path === "/olympus/v1/session") {
     return {
       status,
-      result: { account: result.user?.emailAddress, providerId: result.provider?.providerId },
+      result: {
+        account: result.user?.emailAddress,
+        providerId: result.provider?.providerId,
+        publicProviderId: result.provider?.publicProviderId,
+      },
     };
   }
   if (keys) {
+    // Only the dedicated one-shot request can retrieve a private key. Lists stay metadata-only.
+    if (
+      method === "GET" &&
+      /^\/iris\/v1\/apiKeys\/[A-Z0-9]+\?fields%5BapiKeys%5D=privateKey$/.test(path) &&
+      !Array.isArray(result.data)
+    ) {
+      const { id, type, attributes } = result.data;
+      return { status, result: { id, type, encoded: attributes?.privateKey } };
+    }
     const metadata = ({ type, id, attributes = {} }: KeyMetadata) => {
+      if (individual)
+        return {
+          type,
+          id,
+          attributes: { isActive: attributes.isActive, publicKey: attributes.publicKey },
+        };
       const { nickname, isActive, keyType, roles, canDownload, allAppsVisible, lastUsed } =
         attributes;
       return {
@@ -82,21 +150,32 @@ async function request(path: string, method: string, body?: object) {
 
 export interface PortalRequest {
   path: string;
-  method: "POST" | "PATCH";
-  format: "form" | "json" | "api";
+  method: "POST" | "PATCH" | "GET";
+  format: "form" | "json" | "api" | "p8";
   body: string;
   read: boolean;
+  deleteWebsitePush?: boolean;
 }
 
-// Keep the portal's request-verification headers in the isolated browser world.
-async function portalRequest({ path, method, format, body, read }: PortalRequest, debug: boolean) {
-  if (location.origin !== "https://developer.apple.com" || !path.startsWith("/services-account/"))
+// Keep verification headers local to the isolated world or the signed-in Node transport.
+export async function portalRequest(
+  { path, method, format, body, read, deleteWebsitePush }: PortalRequest,
+  debug: boolean,
+  send?: AppleRequestSender,
+  state: PortalState = globalThis as typeof globalThis & PortalState,
+) {
+  if (
+    (!send && location.origin !== "https://developer.apple.com") ||
+    !path.startsWith("/services-account/")
+  )
     return { status: -1 };
-  const state = globalThis as typeof globalThis & { csrf?: string; csrfTime?: string };
+  const agreement = /\/account\/(?:getAgreementHistory|getNotifications|acceptAgreements)$/u.test(
+    path,
+  );
   const headers = new Headers({
     "X-Requested-With": "XMLHttpRequest",
     Accept:
-      format === "form"
+      agreement || format === "form"
         ? "application/json, text/javascript, */*; q=0.01"
         : format === "api"
           ? "application/vnd.api+json, application/json"
@@ -108,22 +187,35 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
           ? "application/vnd.api+json"
           : "application/json",
   });
+  if (format === "p8") {
+    headers.delete("Content-Type");
+    headers.set("Accept", "application/json, text/plain, */*");
+  }
   if (format === "api" && read) headers.set("X-HTTP-Method-Override", "GET");
+  if (deleteWebsitePush) headers.set("X-HTTP-Method-Override", "DELETE");
+  const websitePushId = /^\/services-account\/v1\/websitepushIds\/([A-Za-z0-9_-]+)(?:\?|$)/u.exec(
+    path,
+  )?.[1];
   const teamList = path.endsWith("/listTeams.action");
   if (!teamList && state.csrf && state.csrfTime) {
     headers.set("csrf", state.csrf);
     headers.set("csrf_ts", state.csrfTime);
   } else if (!read) return { status: 0 };
-  const response = await fetch(path, {
+  const response = await (send ?? fetch)(path, {
     method,
     headers,
-    body,
+    body: method === "GET" ? undefined : body,
     mode: "same-origin",
     credentials: "same-origin",
     redirect: "error",
-    referrer: "https://developer.apple.com/account/resources/identifiers/list",
+    referrer: agreement
+      ? "https://developer.apple.com/account"
+      : websitePushId
+        ? "https://developer.apple.com/account/resources/identifiers/websitePushId/edit/" +
+          websitePushId
+        : "https://developer.apple.com/account/resources/identifiers/list",
     cache: "no-store",
-    signal: AbortSignal.timeout(25_000),
+    signal: send ? undefined : AbortSignal.timeout(25_000),
   });
   // A team-list response must not overwrite the headers issued for a specific key or identifier list.
   const token = response.headers.get("csrf");
@@ -163,13 +255,15 @@ async function portalRequest({ path, method, format, body, read }: PortalRequest
     return { status, diagnostic, code };
   }
   const text = await response.text();
+  if (format === "p8") return { status, result: text };
   const result = text ? JSON.parse(text) : undefined;
   if (path.includes("/account/auth/key/") && result?.keys) {
     result.keys = result.keys.map(
-      ({ keyId, keyName, canRevoke, services }: Record<string, unknown>) => ({
+      ({ keyId, keyName, canRevoke, canDownload, services }: Record<string, unknown>) => ({
         keyId,
         keyName,
         canRevoke,
+        canDownload,
         services,
       }),
     );
@@ -324,7 +418,13 @@ export async function openBrowser(profile: string, debug = false, persistent = f
     done,
     call(path: string, method = "GET", body?: object) {
       const args = body ? [path, method, body] : [path, method];
-      return evaluate(origin, `(${request.toString()})(...${JSON.stringify(args)})`);
+      return evaluate(origin, `(${connectRequest.toString()})(...${JSON.stringify(args)})`);
+    },
+    agreementDocument(url: string) {
+      return evaluate(
+        "https://developer.apple.com",
+        `(${agreementDocumentRequest.toString()})(${JSON.stringify(url)})`,
+      );
     },
     async portal(input: PortalRequest) {
       const start = Date.now();
@@ -333,13 +433,15 @@ export async function openBrowser(profile: string, debug = false, persistent = f
         ? "teams"
         : path.includes("/account/auth/key/")
           ? "keys"
-          : path.includes("/ios/identifiers/")
-            ? "appGroups"
-            : path.includes("/cloudContainers")
-              ? "cloudContainers"
-              : path.includes("/bundleIds/")
-                ? "detail"
-                : "bundleIds";
+          : /websitepushid/iu.test(path)
+            ? "websitePushIds"
+            : path.includes("/ios/identifiers/")
+              ? "appGroups"
+              : path.includes("/cloudContainers")
+                ? "cloudContainers"
+                : path.includes("/bundleIds/")
+                  ? "detail"
+                  : "bundleIds";
       let reply: BrowserResponse | undefined;
       try {
         reply = await evaluate(
@@ -377,3 +479,4 @@ export async function openBrowser(profile: string, debug = false, persistent = f
 }
 
 export type Browser = Awaited<ReturnType<typeof openBrowser>>;
+export type AppleTransport = Pick<Browser, "call" | "portal" | "agreementDocument">;

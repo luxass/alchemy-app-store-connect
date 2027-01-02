@@ -1,9 +1,12 @@
+import { getAgreementsStatus, type AgreementsStatus } from "./Agreements.js";
+import type { AppTransferStatus } from "./AppTransfer.js";
 import {
   assignments,
   type AssignmentLookup,
   type AssignmentProps,
   type AssignmentSummary,
 } from "./Assignments.js";
+import type { BusinessAgreement } from "./BusinessAgreements.js";
 import { readDomains, updateDomains, type DomainProps, type DomainRecord } from "./DomainGraph.js";
 import {
   identifiers,
@@ -14,15 +17,23 @@ import {
   type IdentifierRecord,
 } from "./Identifiers.js";
 import { WebFailure, type AppRecord, type AppRequest, type iris } from "./Iris.js";
+import { keyManagement, type KeyApproval, type KeyProps } from "./KeyManagement.js";
 import { listKeys, type KeyKind, type KeyRecord } from "./Keys.js";
 import type { Portal } from "./Portal.js";
+import { websitePushApi, type WebsitePushProps, type WebsitePushRecord } from "./WebsitePushApi.js";
 
-// The socket carries named operations, never arbitrary portal URLs, headers or key actions.
+// No arbitrary portal URLs, key downloads, private material or revocations cross the socket.
 export type WebRequest =
   | AppRequest
+  | { operation: "getAppTransferStatus"; appId: string }
+  | { operation: "listWebsitePushIds" }
+  | { operation: "getWebsitePushId"; id: string }
+  | { operation: "createWebsitePushId"; props: WebsitePushProps }
+  | { operation: "getAgreementsStatus" | "listBusinessAgreements" }
   | { operation: "listBundleIds" }
   | { operation: "getServiceIdDomains"; serviceId: string }
   | { operation: "updateServiceIdDomains"; props: DomainProps; expectedRevision: string }
+  | { operation: "findManagedKey" | "createKey"; props: KeyProps }
   | { operation: "listKeys"; kind: KeyKind }
   | { operation: "listIdentifiers"; kind: IdentifierKind }
   | { operation: "createIdentifier"; kind: IdentifierKind; props: IdentifierProps }
@@ -32,7 +43,12 @@ export type WebRequest =
 
 export type WebResult =
   | AppRecord
+  | AppTransferStatus
+  | AgreementsStatus
+  | BusinessAgreement[]
   | DomainRecord
+  | WebsitePushRecord
+  | WebsitePushRecord[]
   | BundleRecord[]
   | IdentifierRecord[]
   | IdentifierRecord
@@ -40,6 +56,7 @@ export type WebResult =
   | AssignmentProps[]
   | AssignmentSummary[]
   | boolean
+  | { keyId: string | null }
   | undefined;
 
 export interface Permissions {
@@ -53,11 +70,34 @@ export function webOperations(
   api: ReturnType<typeof iris>,
   portal: Portal | undefined,
   permissions: Permissions,
+  listBusinessAgreements: () => Promise<BusinessAgreement[]>,
+  approveKey?: KeyApproval,
 ) {
+  const keys = keyManagement(api, portal, approveKey);
   const registry = portal && identifiers(portal);
   const links = portal && assignments(portal);
-  return async (request: WebRequest, teamId?: string): Promise<WebResult> => {
+  return async (request: WebRequest, teamId?: string, signal?: AbortSignal): Promise<WebResult> => {
     switch (request.operation) {
+      case "findManagedKey":
+      case "createKey": {
+        const { props } = request;
+        if (
+          (props.kind === "apnsKey" || props.kind === "signInKey") &&
+          (!portal || teamId !== portal.teamId)
+        )
+          throw new WebFailure("Confirm the Developer team with --developer before managing keys.");
+        const keyId =
+          request.operation === "findManagedKey"
+            ? await keys.find(props)
+            : await keys.create(props, signal);
+        if (keyId !== null && !/^[a-zA-Z0-9]{1,32}$/u.test(keyId))
+          throw new WebFailure("Invalid Apple key ID.");
+        return { keyId };
+      }
+      case "getAppTransferStatus":
+        return api.transferStatus(request.appId);
+      case "listBusinessAgreements":
+        return listBusinessAgreements();
       case "find":
       case "get":
       case "create":
@@ -74,6 +114,16 @@ export function webOperations(
     switch (request.operation) {
       case "listKeys":
         return listKeys(request.kind, portal, api.getKeyPage);
+      case "listWebsitePushIds":
+        return websitePushApi(portal).list();
+      case "getWebsitePushId":
+        return websitePushApi(portal).get(request.id);
+      case "createWebsitePushId":
+        if (!permissions.createIdentifiers)
+          throw new WebFailure("Website Push ID creation requires --allow-identifier-creation.");
+        return websitePushApi(portal).create(request.props);
+      case "getAgreementsStatus":
+        return getAgreementsStatus(portal);
       case "listBundleIds":
         return listBundleIds(portal);
       case "getServiceIdDomains":

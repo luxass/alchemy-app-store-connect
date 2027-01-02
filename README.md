@@ -1,6 +1,6 @@
 # @luxass/alchemy-app-store-connect
 
-**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. The optional web provider is experimental.
+**Beta.** Use Node.js 24 or later and ESM. The first beta targets Alchemy v2 and Effect 4.2. Apple Account sign-in and the private Apple endpoints are experimental.
 
 ```sh
 pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2.1
@@ -8,11 +8,11 @@ pnpm add @luxass/alchemy-app-store-connect@next alchemy@2.0.0-beta.88 effect@4.2
 
 The Alchemy CLI also requires a compatible platform runtime. The standalone web preview below runs the planner directly from the repository checkout.
 
-The default provider and client use the public App Store Connect API. Neither needs an Apple Account session. [Optional web support](#optional-web-support) uses a separate login.
+Public API resources use a signed token. Only [Apple Account resources](#apple-account-resources) need an interactive sign-in or a saved session.
 
 ## Alchemy provider
 
-Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). Set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
+Register `Apple.providers()` in your [Alchemy stack](examples/alchemy.run.ts). For public API resources, set `APP_STORE_CONNECT_KEY_ID` and `APP_STORE_CONNECT_PRIVATE_KEY` (the PEM contents). For a team key, also set `APP_STORE_CONNECT_ISSUER_ID`. For an individual key, set `APP_STORE_CONNECT_KEY_TYPE=individual` instead. You can also pass credentials or an existing `AppleClient` to `Apple.providers`.
 
 - `App.lookup({ bundleId })` references an existing app without taking ownership. Adopt an app to manage its metadata. The public API cannot create or delete apps.
 - `BundleId` registers a bundle identifier. Only the name can change in place.
@@ -132,7 +132,45 @@ For an individual API key, set `type` to `individual` and omit `issuerId`.
 
 For operations that offer both JSON and CSV, pass `'text/csv'` as the third argument to `call` to request CSV instead of JSON. The client returns CSV as a string and gzip downloads as `Uint8Array`.
 
-## Optional web support
+## Apple Account resources
+
+`Apple.providers()` registers both the public and private resources. The provider does not open Chrome or start a socket for native sign-in. It asks for public API credentials only when you use a public API resource. You can create your first team API key without an existing key.
+
+For private operations on macOS or Linux, set `APPLE_ACCOUNT` to your Apple Account email and `APPLE_PROVIDER_ID` to the numeric App Store Connect provider ID. For Developer Portal resources, also set `APPLE_TEAM_ID` to the ten-character team ID. Alternatively, configure the `AppStoreConnect` connection in your Alchemy profile. Keep passwords and verification codes out of your stack.
+
+On the first private request, Alchemy prompts for your password and, if required, a trusted-device code. The provider checks the account and provider before reusing a session. It stores session cookies, not the password or verification code, in `~/.alchemy-apple-native` for reuse for up to 24 hours. The files are owner-only (0600), **not encrypted**. Treat them as credentials. With the account and provider environment variables set, run `apple-web native-logout` to remove that local session. This does not sign out other devices.
+
+### Create a signing key
+
+In the stack body, pass the opaque resource ID of the primary bundle configured for Sign in with Apple:
+
+```ts
+const signIn =
+  yield *
+  Apple.SignInKey("SignIn", {
+    name: "My App Sign In",
+    bundleId: bundle.id,
+    privateKey: Apple.PrivateKey.file({ directory: "~/.apple/keys" }),
+  });
+
+return { keyId: signIn.id };
+```
+
+Review the creation prompt before you confirm. Use a private directory outside Git. The provider creates missing directories with mode 0700. It never overwrites an existing file.
+
+| Resource                           | Who generates the key pair? | Local file        |
+| ---------------------------------- | --------------------------- | ----------------- |
+| `Apple.SignInKey`, `Apple.ApnsKey` | Apple Developer Portal      | `AuthKey_<ID>.p8` |
+| `Apple.TeamApiKey`                 | App Store Connect           | `AuthKey_<ID>.p8` |
+| `Apple.IndividualApiKey`           | Your machine                | `ApiKey_<ID>.p8`  |
+
+For Apple-generated keys, the provider checks the new ID and access settings, then downloads the private key once. For individual keys, it saves the private key before registering the public key. Back up the file securely. Alchemy tracks the ID and local path, never the private bytes. Plans and adoption do not download keys. If a managed file goes missing, restore it from backup. The provider does not silently replace the key. If creation or download fails, inspect Apple and any private `.pending` file before retrying.
+
+Use `Apple.AppRegistration` to create an app and `Apple.App` to manage public metadata. To allow private writes other than key creation, pass an explicit account, for example `Apple.providers({ login: { account: "dev@example.com", providerId: 12345, teamId: "ABCDE12345", permissions: { createApps: true } } })`. Other permissions are `createIdentifiers`, `addAssignments` and `replaceDomains`. Domain replacement also requires confirmation. Deployment cannot accept agreements, revoke keys or delete Website Push IDs.
+
+## Browser fallback and standalone commands
+
+If Apple requires SMS or another unsupported challenge, use the browser flow below. With no explicit native account, `Apple.providers()` uses an existing `APPLE_WEB_SOCKET` when set. Browser sessions prompt for the private directory in the login terminal instead of accepting a destination from the stack. Omit `privateKey` in this mode.
 
 The `/web` entry point uses unofficial App Store Connect endpoints. Apple can change them without notice. The web provider does not use a JWT, and the public provider never falls back to a browser session.
 
@@ -178,6 +216,19 @@ The CLI opens Chrome, checks your sign-in and asks you to confirm the provider a
 
 The command inherits your terminal and environment. Only run code you trust. Once it exits, the CLI closes the browser, removes the socket and returns the command's exit code. Without `--persist`, the same command uses a temporary profile.
 
+### Agreements
+
+Alchemy can inspect agreements. It cannot accept them. Each acceptance command opens a new browser session, asks for explicit IDs and requires typed confirmation. Review the terms in Apple’s UI first. If verification fails, check the current status before retrying. The command does not retry acceptance.
+
+| Agreement                  | Alchemy lookup                    | Web client                        | Interactive status              |
+| -------------------------- | --------------------------------- | --------------------------------- | ------------------------------- |
+| Developer Program          | `Web.Agreements.lookup()`         | `client.getAgreementsStatus()`    | `apple-web agreements-status`   |
+| App Store Connect Business | `Web.BusinessAgreements.lookup()` | `client.listBusinessAgreements()` | `apple-web business-agreements` |
+
+**Developer Program.** For the lookup, use `login --developer` and the confirmed team. Status combines App Store Connect alerts, agreement history and outstanding notifications. An alert alone does not identify a pending agreement. Use `apple-web download-agreement` to save one available PDF to a new file without overwriting an existing file. Signed download URLs stay out of the results. Only the Account Holder should run `apple-web accept-agreements`. Enter one or more pending IDs separated by spaces. The command checks the selected agreements again before submitting and verifies the updated history.
+
+**Business.** Use an App Store Connect login. An active contract can have a pending update. To accept an eligible replacement, run `apple-web accept-business-agreement` and supply `availableNewContractConfigId`, not the current `configId`. Confirmation means **you agree to both the terms and Family Sharing**. The command checks the provider, legal entity, locale and consent fields and verifies the active configuration afterward. Start new contracts in [App Store Connect Business](https://appstoreconnect.apple.com/business).
+
 ### Reuse a local browser profile
 
 `--persist` lets Chrome keep its own browsing data, including sign-in cookies, under `~/.alchemy-apple-web/profile`. Use it only on a trusted machine. Do not copy this directory to CI, share it, or use this browser window for unrelated browsing. The CLI never exports cookies. Apple can still require a fresh sign-in or two-factor authentication. Each login starts read-only unless you explicitly supply write flags again.
@@ -216,7 +267,22 @@ const app =
   });
 ```
 
-An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
+An existing app requires explicit adoption. The web resource pins the Apple ID and retains the app by default. It cannot rename or release the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
+
+#### Remove an app or Developer key
+
+Use native Apple login. Set `login.permissions.removeApps` for apps or `login.permissions.revokeDeveloperKeys` for Developer keys. Apply `.pipe(Alchemy.RemovalPolicy.destroy())` only to the resources you intend to remove. Run a deployment to save the policy **before** running `alchemy destroy`. Without that deployment, Alchemy forgets retained resources without calling their delete hooks. Removing a declaration from a later deployment can also trigger deletion.
+
+- **App:** Type `REMOVE <app ID>` to confirm. Removal releases the name and prevents SKU reuse. If you uploaded a build, you cannot reuse the bundle ID. The provider checks ownership, review states, marketplace status and sales availability. It does not withdraw submissions or change availability. Apple can still refuse removal. See [Apple’s requirements](https://developer.apple.com/help/app-store-connect/create-an-app-record/remove-an-app/). Remove adopted or older untracked apps manually.
+- **APNs or Sign in with Apple key:** Type `REVOKE <key ID>` to revoke the managed key permanently and remove its local file after verification. If the key is already absent, type `UNLINK <key ID>` to delete the remaining file. Check the path first. Adopted keys and App Store Connect API keys do not support this operation.
+
+These operations require interactive confirmation even with `--yes`. The browser socket cannot issue them. Alchemy can delete independent resources concurrently. If a step fails, inspect Apple and local state before retrying. Do not assume earlier deletions rolled back.
+
+### App transfer status
+
+Use `Web.AppTransfer.lookup({ appId: app.id })` in a stack or `client.getAppTransferStatus(appId)` with a web client. Supply the numeric App Store Connect app ID as a string, not a bundle identifier. For a one-off check, run `apple-web app-transfer-status` and sign in. No Developer portal team is required.
+
+The result distinguishes `presence: "present"` (with `requestId` and optional `state`), `"none"` (Apple returned a null reference) and `"unknown"` (Apple omitted the link). This does not establish eligibility or list incoming transfers. Initiate, accept, cancel or decline transfers in App Store Connect.
 
 ### Apple Developer portal
 
@@ -282,6 +348,14 @@ yield *
 
 `bundleId` and `targetId` are Apple resource IDs, not reverse-DNS identifiers. The supported assignment kinds are `appGroup`, `iCloudContainer` and `merchantId`. Enable the corresponding capability first. The provider reads existing links, checks for changes, adds one link and verifies the result. If Apple omits exact counts or returns incomplete settings, make the assignment in the Developer portal instead. Apple replaces the relationship list, so do not edit the same capability concurrently. Removal from the stack never detaches a link.
 
+### Website Push IDs
+
+Declare `Web.WebsitePushId("Site", { identifier: "web.example.com", name: "Example Website" })` in a stack with `Web.providers()`. Use `apple-web login --developer` for a plan and add `--allow-identifier-creation` to permit registration. The provider retains the ID when you remove the resource. It does not rename IDs or change capabilities.
+
+Use `Web.WebsitePushId.lookup({ identifier: "web.example.com" })` for an existing registration. The web client exposes `listWebsitePushIds()` and `getWebsitePushId(id)`. The latter requires Apple's opaque resource ID, not the `web.` identifier. Lookup refuses incomplete lists and matches without an opaque ID.
+
+For permanent deletion, use `apple-web delete-website-push-id`. Confirm the team and type the requested phrase with the resource ID. Deletion is never available to a deployment. If verification fails, inspect the Developer portal before retrying.
+
 ### Sign in with Apple domains
 
 `Web.ServiceIdDomains` manages the full list of domains and return URLs on an existing Services ID. First enable Sign in with Apple and select the primary app in the Developer portal. This resource cannot enable the capability or change the primary app.
@@ -310,17 +384,75 @@ Use nonempty lists. Each return URL must use HTTPS and match a listed host exact
 
 Apple replaces the capability configuration. The provider checks its revision before writing and verifies the result. Do not edit the same Services ID concurrently. If verification fails, inspect the portal before retrying. Removing the resource from the stack retains the configuration.
 
-### Key metadata and interactive commands
+### Signing keys with browser login
 
-`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys('apiKey')`, `client.listKeys('apnsKey')` or `client.listKeys('signInKey')`. Only the last two require a Developer Program team. The CLI never serves key mutations over the socket.
+Use `Web.Key` to declare a signing key. Alchemy tracks its ID, kind, provider and, for Developer portal keys, team. A plan, lookup or adoption reads metadata only. The private key never enters the stack, its outputs or the session socket.
 
-- `apple-web create-apns-key` creates a team-wide key for sandbox and production.
-- `apple-web create-sign-in-key` requires the primary app’s opaque bundle resource ID.
-- `apple-web revoke-apns-key` and `apple-web revoke-sign-in-key` refuse keys shared with another service.
+```ts
+import * as Web from "@luxass/alchemy-app-store-connect/web";
+import * as Alchemy from "alchemy";
+import { Effect } from "effect";
 
-These commands require a separate login and confirmation. Download new keys directly from the Developer portal. If a write cannot be confirmed, inspect the portal before retrying.
+export default Alchemy.Stack(
+  "AppleKeys",
+  { providers: Web.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const push = yield* Web.Key("Push", { kind: "apnsKey", name: "Example Push" });
+    return { keyId: push.id };
+  }),
+);
+```
 
-`apple-web create-team-key` and `apple-web revoke-team-key` each open a separate sign-in window and require terminal confirmation. Neither command runs during a deployment. Creation grants the selected role access to **all apps**. Download the private key directly from Apple. The CLI does not download it or put it in Alchemy state. Revocation is permanent.
+| Kind               | Other inputs                       | Access                                              |
+| ------------------ | ---------------------------------- | --------------------------------------------------- |
+| `apnsKey`          | `name`                             | Team-wide APNs, sandbox and production              |
+| `apnsKey`          | `name`, `bundleIds`, `environment` | Only the listed apps in `sandbox` or `production`   |
+| `signInKey`        | `name`, `bundleId`                 | One primary app. Use its opaque bundle resource ID. |
+| `apiKey`           | `name`, `role`                     | Team API key with the selected role on **all apps** |
+| `individualApiKey` | `userId`                           | Your own App Store Connect user UUID                |
+
+For a topic-specific APNs key, use `yield* Web.Key("Push", sandboxPush)` with these inputs:
+
+```ts
+const sandboxPush = {
+  kind: "apnsKey",
+  name: "Example Sandbox Push",
+  bundleIds: ["ABC123DE45", "FGH678IJ90"],
+  environment: "sandbox",
+} as const;
+```
+
+Use one or more opaque bundle resource IDs, not identifiers such as `com.example.app`. Supply both `bundleIds` and `environment`. Omit both only for team-wide access. For adoption and creation, the portal scope, environment and exact set of bundle IDs must match. Order and duplicate IDs do not affect this comparison. If verification fails after creation, the login process does not download the private key.
+
+Start with a read-only plan. Use a unique name. For an existing match, review the scope and use explicit adoption. Adoption does not prove that you have the private file.
+
+For creation, use **two terminals**. In the first, prepare a private directory outside the repository and open a fresh login. Omit `--developer` for API keys if you do not need the Developer portal.
+
+```sh
+mkdir -m 700 "$HOME/AppleKeys"
+pnpm exec apple-web login --developer --allow-key-creation
+```
+
+In the second terminal, run the printed socket export. Set `APPLE_ACCOUNT`, `APPLE_PROVIDER_ID` and, for Developer portal keys, `APPLE_TEAM_ID` to the confirmed values. Run `pnpm exec alchemy deploy --stage dev` with the same stage and state as your plan. For each creation, enter the absolute directory path in the first terminal, check the permissions shown and type `CREATE`. Key creation cannot be combined with saved profiles, child commands or other write flags.
+
+Apple allows one download for team, APNs and Sign in with Apple keys. The login process saves `AuthKey_<ID>.p8`. Individual keys are generated locally and saved as `ApiKey_<ID>.p8` before registering the public key. Files use mode `0600` and existing files are never overwritten. Back up the file securely. If a request fails, inspect the directory and Apple's key list before retrying. Apple may already have created the key. If the directory contains a `.p8.pending` file, keep it private for recovery. It may contain an incomplete or invalid response. Do not use it as a verified key.
+
+Changing a key's scope or replacing a missing key requires manual review. Removing it from the stack retains it by default. Revoke a key only after migrating its consumers. See [Remove an app or Developer key](#remove-an-app-or-developer-key) for explicit removal.
+
+#### Key metadata and interactive commands
+
+In `apple-web create-apns-key`, choose `team` for all apps in both environments. For a topic-specific key, choose `topic`, enter comma-separated bundle resource IDs, then select `sandbox` or `production`. Review the access shown before you type `CREATE`.
+
+`Web.ApiKey.lookup({ id })`, `Web.ApnsKey.lookup({ id })` and `Web.SignInKey.lookup({ id })` return metadata only. For lists, use `client.listKeys("apiKey")`, `client.listKeys("apnsKey")` or `client.listKeys("signInKey")`. Use `Web.Key.lookup({ kind: "individualApiKey", userId })` for your individual key.
+
+Each command opens a separate login and requires confirmation. Creation includes saving the private file. Only use a download command if Apple still offers the file. The session socket never offers standalone downloads or revocation.
+
+| Key                | Create                            | Download once                    | Revoke permanently                |
+| ------------------ | --------------------------------- | -------------------------------- | --------------------------------- |
+| Team               | `apple-web create-team-key`       | `apple-web download-team-key`    | `apple-web revoke-team-key`       |
+| Individual         | `apple-web create-individual-key` | Not available                    | `apple-web revoke-individual-key` |
+| APNs               | `apple-web create-apns-key`       | `apple-web download-apns-key`    | `apple-web revoke-apns-key`       |
+| Sign in with Apple | `apple-web create-sign-in-key`    | `apple-web download-sign-in-key` | `apple-web revoke-sign-in-key`    |
 
 ## Release checks
 
