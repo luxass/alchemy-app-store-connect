@@ -1,5 +1,6 @@
-import type { AppleTransport, PortalRequest } from "./Browser.js";
-import { checkAccount, currentAccount, WebFailure, type WebAccount } from "./Iris.js";
+import type { AppleTransport, PortalRequest } from "./browser/Browser.js";
+import { isPortalRecord, portalIdPattern } from "./PortalRecords.js";
+import { checkAccount, currentAccount, WebFailure, type WebAccount } from "./WebAccount.js";
 
 const legacyBase = "/services-account/QH65B2";
 const apiBase = "/services-account/v1";
@@ -48,7 +49,7 @@ async function send(browser: AppleTransport, input: PortalRequest) {
     input.path.startsWith(apiBase + "/websitepushIds") ||
     input.path.startsWith(apiBase + "/capabilities?")
   ) {
-    const expected = input.read ? 200 : input.deleteWebsitePush ? 204 : 201;
+    const expected = input.read ? 200 : input.deleteWebsitePush === true ? 204 : 201;
     if (status !== expected)
       throw Object.assign(
         new WebFailure("Unexpected Website Push ID response. Check Apple before retrying."),
@@ -59,36 +60,34 @@ async function send(browser: AppleTransport, input: PortalRequest) {
 }
 
 export async function developerTeams(browser: AppleTransport) {
-  const result = (await send(browser, {
+  const response = await send(browser, {
     path: legacyBase + teamList,
     format: "form",
     method: "POST",
     read: true,
     body: "",
-  })) as {
-    resultCode?: number;
-    teams?: unknown;
-    data?: { teams?: unknown };
-  };
-  const teams = result?.teams ?? result?.data?.teams;
+  });
+  const result = isPortalRecord(response) ? response : {};
+  const teams = result.teams ?? (isPortalRecord(result.data) ? result.data.teams : undefined);
   if (
-    (result?.resultCode !== undefined && result.resultCode !== 0) ||
+    (result.resultCode !== undefined && result.resultCode !== 0) ||
     !Array.isArray(teams) ||
-    !teams.length
+    teams.length === 0
   ) {
     throw new WebFailure(
       "No Developer Program teams found. Sign in at developer.apple.com/account.",
     );
   }
-  return teams.map((team) => {
+  return teams.map((team: unknown) => {
     if (
-      typeof team?.teamId !== "string" ||
-      !/^[A-Z0-9]{10}$/.test(team.teamId) ||
+      !isPortalRecord(team) ||
+      typeof team.teamId !== "string" ||
+      !/^[A-Z0-9]{10}$/u.test(team.teamId) ||
       typeof team.name !== "string"
     ) {
       throw new WebFailure("Invalid Apple Developer team.");
     }
-    return { teamId: team.teamId as string, name: team.name as string };
+    return { teamId: team.teamId, name: team.name };
   });
 }
 
@@ -101,13 +100,14 @@ export function developerPortal(
   const attempted = new Set<string>();
   async function run(input: PortalRequest) {
     const keyAction = input.path.startsWith(legacyBase + "/account/auth/key/");
-    const required = input.deleteWebsitePush
-      ? "deleteWebsitePush"
-      : input.path === legacyBase + "/account/acceptAgreements"
-        ? "agreements"
-        : keyAction
-          ? "keys"
-          : "identifiers";
+    const required =
+      input.deleteWebsitePush === true
+        ? "deleteWebsitePush"
+        : input.path === legacyBase + "/account/acceptAgreements"
+          ? "agreements"
+          : keyAction
+            ? "keys"
+            : "identifiers";
     if (!input.read && access !== required)
       throw new WebFailure("Developer portal session is read-only.");
     checkAccount(account, await currentAccount(browser));
@@ -124,6 +124,20 @@ export function developerPortal(
   }
   return {
     teamId,
+    ...portalForms(run, teamId),
+    ...portalAgreements(browser, account),
+    ...portalIdentifiers(run, teamId),
+    request: portalRequest(run, teamId),
+  };
+}
+
+type Run = (input: PortalRequest) => Promise<unknown>;
+
+function portalForms(
+  run: Run,
+  teamId: string,
+): Pick<Portal, "legacy" | "legacyJson" | "downloadKey"> {
+  return {
     legacy(path, fields) {
       if (
         !legacyReads.has(path) &&
@@ -140,18 +154,6 @@ export function developerPortal(
         body: new URLSearchParams({ ...fields, teamId }).toString(),
       });
     },
-    async contractMessages() {
-      checkAccount(account, await currentAccount(browser));
-      const { status, result } = await browser.call("/olympus/v1/contractMessages");
-      if (status !== 200) throw new WebFailure("Cannot read App Store Connect agreement alerts.");
-      return result;
-    },
-    async agreementDocument(url) {
-      checkAccount(account, await currentAccount(browser));
-      const { status, result } = await browser.agreementDocument(url);
-      if (status !== 200) throw new WebFailure("Agreement download failed.");
-      return result;
-    },
     legacyJson(path, body) {
       const read = path === "/account/getAgreementHistory" || path === "/account/getNotifications";
       if (!read && path !== "/account/acceptAgreements" && path !== "/account/auth/key/v2/create")
@@ -165,7 +167,7 @@ export function developerPortal(
       });
     },
     downloadKey(id) {
-      if (!/^[A-Za-z0-9]{1,32}$/.test(id)) throw new WebFailure("Invalid developer key ID.");
+      if (!/^[A-Za-z0-9]{1,32}$/u.test(id)) throw new WebFailure("Invalid developer key ID.");
       const query = new URLSearchParams({ teamId, keyId: id });
       // A GET consumes the download, so use the same permission and replay guard as a write.
       return run({
@@ -176,6 +178,34 @@ export function developerPortal(
         read: false,
       });
     },
+  };
+}
+
+function portalAgreements(
+  browser: AppleTransport,
+  account: WebAccount,
+): Pick<Portal, "contractMessages" | "agreementDocument"> {
+  return {
+    async contractMessages() {
+      checkAccount(account, await currentAccount(browser));
+      const { status, result } = await browser.call("/olympus/v1/contractMessages");
+      if (status !== 200) throw new WebFailure("Cannot read App Store Connect agreement alerts.");
+      return result;
+    },
+    async agreementDocument(url) {
+      checkAccount(account, await currentAccount(browser));
+      const { status, result } = await browser.agreementDocument(url);
+      if (status !== 200) throw new WebFailure("Agreement download failed.");
+      return result;
+    },
+  };
+}
+
+function portalIdentifiers(
+  run: Run,
+  teamId: string,
+): Pick<Portal, "websitePush" | "serviceDetail"> {
+  return {
     websitePush(path, body) {
       const read =
         path === "/capabilities?filter[referenceType]=websitepushId" ||
@@ -193,7 +223,7 @@ export function developerPortal(
       });
     },
     serviceDetail(serviceId) {
-      if (typeof serviceId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(serviceId))
+      if (typeof serviceId !== "string" || !portalIdPattern.test(serviceId))
         throw new WebFailure("Expected a Services ID resource ID.");
       // Unlike capability assignment reads, Services ID details take includes in the URL.
       const include =
@@ -206,40 +236,43 @@ export function developerPortal(
         body: JSON.stringify({ teamId }),
       });
     },
-    request(path, method = "GET", body) {
-      const [route = "", query = ""] = path.split("?");
-      if (!/^\/(bundleIds|cloudContainers)(\/[A-Za-z0-9_-]+)?$/.test(route)) {
-        throw new WebFailure("Unsupported Developer portal resource.");
+  };
+}
+
+function portalRequest(run: Run, teamId: string): Portal["request"] {
+  return (path, method = "GET", body) => {
+    const [route = "", query = ""] = path.split("?");
+    if (!/^\/(bundleIds|cloudContainers)(\/[A-Za-z0-9_-]+)?$/u.test(route)) {
+      throw new WebFailure("Unsupported Developer portal resource.");
+    }
+    if (method === "GET") {
+      // Capability reads use the portal's proxy body. Only the cloud container
+      // visibility filter stays in the URL.
+      const params = new URLSearchParams(query);
+      const url = new URLSearchParams();
+      if (route === "/cloudContainers" && params.has("filter[AND][hidden]")) {
+        url.set("filter[AND][hidden]", params.get("filter[AND][hidden]")!);
+        params.delete("filter[AND][hidden]");
       }
-      if (method === "GET") {
-        // Capability reads use the portal's proxy body. Only the cloud container
-        // visibility filter stays in the URL.
-        const params = new URLSearchParams(query);
-        const url = new URLSearchParams();
-        if (route === "/cloudContainers" && params.has("filter[AND][hidden]")) {
-          url.set("filter[AND][hidden]", params.get("filter[AND][hidden]")!);
-          params.delete("filter[AND][hidden]");
-        }
-        const target = route + (url.size ? "?" + url : "");
-        return run({
-          path: apiBase + target,
-          method: "POST",
-          format: "api",
-          read: true,
-          body: JSON.stringify({
-            teamId,
-            urlEncodedQueryParams: route === "/bundleIds" ? query : params.toString(),
-          }),
-        });
-      }
-      if (!body) throw new WebFailure("Missing Developer portal write body.");
+      const target = route + (url.size > 0 ? "?" + url.toString() : "");
       return run({
-        path: apiBase + path,
-        method,
+        path: apiBase + target,
+        method: "POST",
         format: "api",
-        read: false,
-        body: JSON.stringify(body),
+        read: true,
+        body: JSON.stringify({
+          teamId,
+          urlEncodedQueryParams: route === "/bundleIds" ? query : params.toString(),
+        }),
       });
-    },
+    }
+    if (!body) throw new WebFailure("Missing Developer portal write body.");
+    return run({
+      path: apiBase + path,
+      method,
+      format: "api",
+      read: false,
+      body: JSON.stringify(body),
+    });
   };
 }

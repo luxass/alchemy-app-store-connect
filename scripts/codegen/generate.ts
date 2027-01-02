@@ -41,7 +41,7 @@ async function downloadSpec() {
       throw new Error("Apple OpenAPI download failed: HTTP " + response.status);
     await pipeline(
       response.body,
-      async function* (chunks) {
+      async function* (chunks: AsyncIterable<Uint8Array>) {
         let size = 0;
         for await (const chunk of chunks) {
           size += chunk.length;
@@ -58,9 +58,9 @@ async function downloadSpec() {
   }
 }
 
-const [source, ...extra] = process.argv.slice(2);
-assert(
-  !extra.length && (!source?.startsWith("-") || source === "--update"),
+const [source = "", ...extra] = process.argv.slice(2);
+assert.ok(
+  extra.length === 0 && (!source.startsWith("-") || source === "--update"),
   "Usage: node scripts/codegen/generate.ts [file | --update]",
 );
 const update = source === "--update";
@@ -73,7 +73,7 @@ if (!update)
     checksum,
     "Run pnpm generate:update and review the new Apple specification before updating the checksum",
   );
-const spec: Specification = JSON.parse(raw.toString("utf8"));
+const spec = JSON.parse(raw.toString("utf8")) as Specification;
 assert.equal(spec.openapi, "3.0.1");
 if (update) {
   // Stage a candidate for review without changing the pin or the generated client.
@@ -90,13 +90,13 @@ const { schemas } = spec.components;
 
 // Apple returns these values on reads. Keep the shared input and filter types intact.
 const { BundleId, BundleIdCapability, BundleIdPlatform } = schemas;
-assert(BundleId && BundleIdCapability && BundleIdPlatform?.enum);
+assert.ok(BundleId && BundleIdCapability && BundleIdPlatform?.enum);
 const attributes = field(BundleId, "attributes");
 const platform = field(attributes, "platform");
 const settings = field(field(BundleIdCapability, "attributes"), "settings");
 assert.equal(platform.$ref, "#/components/schemas/BundleIdPlatform");
-assert(!BundleIdPlatform.enum.includes("SERVICES") && !settings.nullable);
-assert(attributes.properties);
+assert.ok(!BundleIdPlatform.enum.includes("SERVICES") && settings.nullable !== true);
+assert.ok(attributes.properties);
 attributes.properties.platform = { oneOf: [platform, { enum: ["SERVICES"] }] };
 settings.nullable = true;
 
@@ -114,23 +114,24 @@ function objectType({ properties = {}, required = [], additionalProperties }: Sc
     const type = Object.hasOwn(properties, name) ? schemaType(properties[name]!) : "unknown";
     fields.push(`${quote(name)}${required.includes(name) ? "" : "?"}: ${type};`);
   }
-  if (additionalProperties) {
+  if (additionalProperties !== undefined && additionalProperties !== false) {
     const value = additionalProperties === true ? "unknown" : schemaType(additionalProperties);
     fields.push(`[key: string]: ${value};`);
   }
-  if (!fields.length) return additionalProperties === false ? "Record<string, never>" : "object";
+  if (fields.length === 0)
+    return additionalProperties === false ? "Record<string, never>" : "object";
   return `{ ${fields.join(" ")} }`;
 }
 
 function schemaType(schema: Schema): string {
   const parts = [];
-  if (schema.$ref) {
+  if (schema.$ref !== undefined) {
     const name = ref(schema).replaceAll("~1", "/").replaceAll("~0", "~");
-    assert(Object.hasOwn(schemas, name), `Unknown schema: ${name}`);
+    assert.ok(Object.hasOwn(schemas, name), `Unknown schema: ${name}`);
     parts.push(`Schemas[${quote(name)}]`);
   }
   // Some fields[...] query parameters declare an empty enum. Use their base type.
-  if (schema.enum?.length) {
+  if (schema.enum && schema.enum.length > 0) {
     parts.push(`(${union(schema.enum.map((value) => quote(value)))})`);
   } else if (
     schema.type === "object" ||
@@ -150,30 +151,30 @@ function schemaType(schema: Schema): string {
   }
   for (const item of schema.allOf ?? []) parts.push(`(${schemaType(item)})`);
   for (const alternatives of [schema.oneOf, schema.anyOf]) {
-    if (alternatives) parts.push(`(${union(alternatives.map(schemaType))})`);
+    if (alternatives) parts.push(`(${union(alternatives.map((item) => schemaType(item)))})`);
   }
-  if (!parts.length) {
+  if (parts.length === 0) {
     assert.deepEqual(schema, {}, "Unsupported schema");
     return "unknown";
   }
   const type = parts.join(" & ");
-  return schema.nullable ? `${type} | null` : type;
+  return schema.nullable === true ? `${type} | null` : type;
 }
 
 function inputType(parameters: Parameter[], operation: Operation) {
   const fields = [];
   for (const location of ["path", "query"]) {
-    const properties: Record<string, Schema> = Object.create(null);
+    const properties = Object.create(null) as Record<string, Schema>;
     const required = [];
     for (const parameter of parameters) {
       if (parameter.in !== location) continue;
       const { name, schema, required: mandatory } = parameter;
       properties[name] = schema;
-      if (location === "path" || mandatory) required.push(name);
+      if (location === "path" || mandatory === true) required.push(name);
     }
-    if (!Object.keys(properties).length) continue;
+    if (Object.keys(properties).length === 0) continue;
     fields.push(
-      `${location}${required.length ? "" : "?"}: ${objectType({ properties, required })};`,
+      `${location}${required.length > 0 ? "" : "?"}: ${objectType({ properties, required })};`,
     );
   }
   if (operation.requestBody) {
@@ -190,9 +191,9 @@ function parametersFor(path: string, item: PathItem, operation: Operation) {
   const parameters = new Map<string, Parameter>();
   for (const param of [...(item.parameters ?? []), ...(operation.parameters ?? [])]) {
     if (param.in === "path") {
-      assert(param.name === "id" && param.required && path.includes("{id}"));
+      assert.ok(param.name === "id" && param.required === true && path.includes("{id}"));
     } else {
-      assert(param.in === "query" && param.style === "form");
+      assert.ok(param.in === "query" && param.style === "form");
       if (param.schema.type === "array") assert.equal(param.explode, false);
     }
     parameters.set(param.in + ":" + param.name, param);
@@ -200,39 +201,48 @@ function parametersFor(path: string, item: PathItem, operation: Operation) {
   return [...parameters.values()];
 }
 
+function responseTypes({ responses, operationId }: Operation) {
+  const formats = new Set<string>();
+  const outputs = [];
+  for (const [status, { content }] of Object.entries(responses)) {
+    if (!status.startsWith("2")) continue;
+    if (!content) {
+      outputs.push("void");
+      continue;
+    }
+    for (const [mime, media] of Object.entries(content)) {
+      assert.ok(mime.endsWith("json") || mime === "text/csv" || mime === "application/a-gzip");
+      formats.add(mime);
+      // Prefer JSON when CSV is also available.
+      if (mime === "text/csv" && content["application/json"]) continue;
+      outputs.push(schemaType(media.schema));
+    }
+  }
+  assert.ok(outputs.length > 0, "Missing response: " + operationId);
+  return { accept: [...formats].toSorted((a, b) => a.localeCompare(b)), output: union(outputs) };
+}
+
 const operations = [];
 const routes = new Map<string, Route>();
 for (const [path, item] of Object.entries(spec.paths)) {
   for (const [method, operation] of operationsOf(item)) {
     const id = operation.operationId;
-    assert(id && !routes.has(id), "Missing or duplicate operation: " + method + " " + path);
+    assert.ok(id && !routes.has(id), "Missing or duplicate operation: " + method + " " + path);
     const params = parametersFor(path, item, operation);
-    const required = params.filter((p) => p.in === "query" && p.required).map((p) => p.name);
+    const required = params
+      .filter((p) => p.in === "query" && p.required === true)
+      .map((p) => p.name);
     if (operation.requestBody) {
-      assert(operation.requestBody.required);
+      assert.equal(operation.requestBody.required, true);
       assert.deepEqual(Object.keys(operation.requestBody.content), ["application/json"]);
     }
 
-    const formats = new Set<string>();
-    const outputs = [];
-    for (const [status, response] of Object.entries(operation.responses)) {
-      if (!status.startsWith("2")) continue;
-      if (!response.content) outputs.push("void");
-      for (const [mime, media] of Object.entries(response.content ?? {})) {
-        assert(mime.endsWith("json") || mime === "text/csv" || mime === "application/a-gzip");
-        formats.add(mime);
-        if (mime !== "text/csv" || !response.content?.["application/json"]) {
-          outputs.push(schemaType(media.schema));
-        }
-      }
-    }
-    assert(outputs.length, "Missing response: " + id);
-    const accept = [...formats].toSorted((a, b) => a.localeCompare(b)); // Prefer JSON when CSV is also available.
+    const { accept, output } = responseTypes(operation);
     routes.set(id, [method.toUpperCase(), path, required, !!operation.requestBody, accept]);
     operations.push(
       "  " + quote(id) + ": {",
       "    input: " + inputType(params, operation) + ";",
-      "    output: " + union(outputs) + ";",
+      "    output: " + output + ";",
       "  };",
     );
   }

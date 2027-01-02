@@ -1,17 +1,17 @@
 import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
 
-import { App, AppProvider } from "./App.js";
 import { AppleApi, configuredClient } from "./AppleApi.js";
-import { AppPreviewSet, AppPreviewSetProvider } from "./AppPreviewSet.js";
-import { AppScreenshotSet, AppScreenshotSetProvider } from "./AppScreenshotSet.js";
-import { BetaGroup, BetaGroupProvider } from "./BetaGroup.js";
-import { BundleId, BundleIdProvider } from "./BundleId.js";
-import { BundleIdCapability, BundleIdCapabilityProvider } from "./BundleIdCapability.js";
 import { AppleClient, type AppleCredentials } from "./client.js";
 import * as Generated from "./generated/Providers.js";
+import { App, AppProvider } from "./resources/App.js";
+import { AppPreviewSet, AppPreviewSetProvider } from "./resources/AppPreviewSet.js";
+import { AppScreenshotSet, AppScreenshotSetProvider } from "./resources/AppScreenshotSet.js";
+import { BetaGroup, BetaGroupProvider } from "./resources/BetaGroup.js";
+import { BundleId, BundleIdProvider } from "./resources/BundleId.js";
+import { BundleIdCapability, BundleIdCapabilityProvider } from "./resources/BundleIdCapability.js";
 import { integratedProviders } from "./web/index.js";
-import type { NativeOptions } from "./web/NativeSession.js";
+import type { NativeOptions } from "./web/session/NativeSession.js";
 
 export interface AppleProviderOptions {
   credentials?: AppleCredentials | AppleClient;
