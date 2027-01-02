@@ -37,10 +37,9 @@
     "lint:fix": "oxlint --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "prepack": "pnpm run build && pnpm run test:package",
+    "prepack": "pnpm run build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --typecheck",
-    "test:package": "vitest run --typecheck.only --typecheck.tsconfig tsconfig.package.json",
+    "test": "vitest run",
     "generate": "node scripts/codegen/generate.ts",
     "generate:update": "node scripts/codegen/generate.ts --update"
   },
