@@ -2,6 +2,10 @@
 
 Use Node.js 24 or later and the pnpm version in [package.json](package.json). Run `pnpm install --frozen-lockfile` from the repository root.
 
+## Local checks
+
+Run `pnpm test` for the offline Vitest suites. Run `pnpm typecheck` to check the source, examples and `.test-d.ts` contracts. Run `pnpm build` to bundle JavaScript and emit TypeScript declarations. None of these commands requires Apple credentials.
+
 ## Update the API
 
 The generated files in `src/generated/` are part of the package source. You do not need the specification to build the package.
@@ -15,7 +19,7 @@ When Apple changes the specification:
 3. Run `pnpm generate ./openapi.oas.json`, then `pnpm typecheck`, `pnpm build` and `pnpm test`.
 4. Review the generated diff for changes to operation IDs, required inputs, and response types. Run `APPLE_OPENAPI_FILE=openapi.oas.json pnpm test` to compare the route table with the extracted specification.
 
-`scripts/codegen/instances.ts` defines the reviewed discovery keys and editable fields. `scripts/codegen/relationships.ts` selects relationships with a reliable read operation. `scripts/codegen/resources.ts` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
+`scripts/codegen/resource-policy.ts` lists discovery keys, editable fields and supported relationships. `scripts/codegen/instances.ts` and `scripts/codegen/relationships.ts` use that policy to generate resource providers. `scripts/codegen/resources.ts` checks operation categories and generates the exports and provider registration. A new endpoint does not automatically grant the provider permission to reconcile it.
 
 ## Release checks
 

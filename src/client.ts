@@ -1,18 +1,18 @@
 import { Effect, Stream } from "effect";
 
-import { makeToken, type AppleCredentials } from "./Credentials.js";
+import { makeToken, type AppleCredentials } from "./client/Credentials.js";
 import {
   AppleHttpError,
   AppleRequestError,
   AppleResponseError,
   AppleTransportError,
   type AppleClientError,
-} from "./Errors.js";
+} from "./client/Errors.js";
 import type { Operations } from "./generated/Operations.js";
 import { routes, type Route } from "./generated/Routes.js";
 
-export { AppleAuthenticationError, type AppleCredentials } from "./Credentials.js";
-export * from "./Errors.js";
+export { AppleAuthenticationError, type AppleCredentials } from "./client/Credentials.js";
+export * from "./client/Errors.js";
 export type { Operations } from "./generated/Operations.js";
 export type { Schemas } from "./generated/Schemas.js";
 
@@ -51,7 +51,7 @@ function prepare(operation: OperationId, input: RequestFor<OperationId>, accept?
           url.searchParams.set(name, Array.isArray(value) ? value.join(",") : String(value));
       }
       for (const name of required) {
-        if (!url.searchParams.get(name))
+        if ((url.searchParams.get(name) ?? "") === "")
           throw new AppleRequestError({ message: operation + " requires query." + name });
       }
       if (hasBody !== (args.body != null) || (accept && !formats.includes(accept))) {
@@ -68,30 +68,35 @@ function prepare(operation: OperationId, input: RequestFor<OperationId>, accept?
   });
 }
 
+async function decodeBody(response: Response, format: string) {
+  if (format === "application/a-gzip") return new Uint8Array(await response.arrayBuffer());
+  if (format === "text/csv") return response.text();
+  const document: unknown = await response.json();
+  if (document === null || typeof document !== "object" || Array.isArray(document)) {
+    throw new AppleResponseError({ message: "Expected an Apple JSON document" });
+  }
+  return document;
+}
+
 const decode = (response: Response, format: string | undefined) =>
   Effect.tryPromise({
     try: async () => {
       if (!response.ok) {
-        const document = await response.json().catch(() => undefined);
+        const document: unknown = await response.json().catch(() => null);
         throw new AppleHttpError({
           status: response.status,
           errors:
-            document &&
+            document !== null &&
             typeof document === "object" &&
             "errors" in document &&
             Array.isArray(document.errors)
-              ? document.errors
+              ? (document.errors as AppleHttpError["errors"])
               : [],
         });
       }
-      if (!format || response.status === 204) return undefined;
-      if (format === "application/a-gzip") return new Uint8Array(await response.arrayBuffer());
-      if (format === "text/csv") return response.text();
-      const document: unknown = await response.json();
-      if (!document || typeof document !== "object" || Array.isArray(document)) {
-        throw new AppleResponseError({ message: "Expected an Apple JSON document" });
-      }
-      return document;
+      return format === undefined || format === "" || response.status === 204
+        ? undefined
+        : decodeBody(response, format);
     },
     catch: (error) =>
       error instanceof AppleHttpError || error instanceof AppleResponseError
@@ -103,8 +108,14 @@ export class AppleClient {
   readonly #token;
   readonly #fetch: typeof fetch;
 
-  constructor(credentials: AppleCredentials, fetcher: typeof fetch = fetch) {
-    this.#token = makeToken(credentials);
+  constructor(
+    credentials: AppleCredentials | Effect.Effect<AppleCredentials>,
+    fetcher: typeof fetch = fetch,
+  ) {
+    let token: ReturnType<typeof makeToken> | undefined;
+    this.#token = Effect.isEffect(credentials)
+      ? Effect.flatMap(credentials, (resolved) => (token ??= makeToken(resolved)))
+      : makeToken(credentials);
     this.#fetch = fetcher;
   }
 
@@ -114,7 +125,7 @@ export class AppleClient {
         Effect.tryPromise({
           try: (signal) => {
             const headers = new Headers({ Authorization: "Bearer " + token });
-            if (format) headers.set("Accept", format);
+            if (format !== undefined && format !== "") headers.set("Accept", format);
             if (body !== undefined) headers.set("Content-Type", "application/json");
             return this.#fetch(url.href, { method, headers, body, signal, redirect: "error" });
           },
@@ -157,7 +168,7 @@ export class AppleClient {
         return Stream.unfold<URL | undefined, ResponseFor<K>, AppleClientError, never>(
           url,
           Effect.fn(function* (current) {
-            if (!current) return undefined;
+            if (!current) return current;
             if (seen.has(current.href))
               return yield* new AppleResponseError({
                 message: "App Store Connect pagination loop",
@@ -168,7 +179,7 @@ export class AppleClient {
               return yield* new AppleResponseError({ message: "Invalid Apple collection" });
             const next = page.links?.next;
             if (next == null) return [page, undefined] as const;
-            const link = typeof next === "string" && URL.parse(next, current.href);
+            const link = typeof next === "string" ? URL.parse(next, current.href) : null;
             if (
               !link ||
               link.origin !== origin ||

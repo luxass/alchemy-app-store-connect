@@ -34,11 +34,32 @@ export function generateResources(spec: Specification, routes: Map<string, Route
   const names = [...all, ...lookups].map((r) => r.name);
   assert.equal(names.length, new Set(names).size, "Duplicate Apple resource name");
   const used = new Set([...all.flatMap((r) => r.operations), ...lookups.map((r) => r.operation)]);
-  for (const id of used) assert(routes.has(id), "Unknown resource operation: " + id);
+  validateRoutes(routes, used);
+  modules("resources", resources);
+  modules("relationships", edges);
+  writeProviders(resources, edges);
+  writeLookups(lookups);
+
+  const creatable = resources.filter((r) => r.mode === "create").length;
+  console.log(
+    "Generated:",
+    creatable,
+    "creatable,",
+    resources.length - creatable,
+    "adoption-only,",
+    edges.length,
+    "relationships,",
+    lookups.length,
+    "read-only lookups",
+  );
+}
+
+function validateRoutes(routes: Map<string, Route>, used: Set<string>) {
+  for (const id of used) assert.ok(routes.has(id), "Unknown resource operation: " + id);
   for (const [id, [method]] of routes) {
     const kind = id.split("_").at(-1)!;
     if (method === "GET") {
-      assert(
+      assert.ok(
         [
           "getCollection",
           "getInstance",
@@ -51,7 +72,7 @@ export function generateResources(spec: Specification, routes: Map<string, Route
         "Unclassified read: " + id,
       );
       if (kind === "getInstance")
-        assert(
+        assert.ok(
           used.has(id) ||
             [
               "apps_getInstance",
@@ -63,7 +84,7 @@ export function generateResources(spec: Specification, routes: Map<string, Route
           id,
         );
     } else {
-      assert(
+      assert.ok(
         [
           "createInstance",
           "updateInstance",
@@ -77,8 +98,10 @@ export function generateResources(spec: Specification, routes: Map<string, Route
       );
     }
   }
-  modules("resources", resources);
-  modules("relationships", edges);
+}
+
+function writeProviders(resources: { name: string }[], edges: { name: string }[]) {
+  const all = [...resources, ...edges];
   const registrations = [];
   const exports = [];
   for (const [dir, entries] of Object.entries({ resources, relationships: edges })) {
@@ -104,6 +127,9 @@ export function generateResources(spec: Specification, routes: Map<string, Route
     ].join("\n"),
   );
   write("index.ts", [...exports, "export * from './Lookups.js';", ""].join("\n"));
+}
+
+function writeLookups(lookups: { name: string; operation: string }[]) {
   write(
     "Lookups.ts",
     [
@@ -115,17 +141,5 @@ export function generateResources(spec: Specification, routes: Map<string, Route
       ),
       "",
     ].join("\n"),
-  );
-  const creatable = resources.filter((r) => r.mode === "create").length;
-  console.log(
-    "Generated:",
-    creatable,
-    "creatable,",
-    resources.length - creatable,
-    "adoption-only,",
-    edges.length,
-    "relationships,",
-    lookups.length,
-    "read-only lookups",
   );
 }

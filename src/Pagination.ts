@@ -12,7 +12,7 @@ export const linkageIds = Effect.fn(function* (
   pages: Stream.Stream<
     {
       data: { id: string; type: string }[];
-      links: { next?: string };
+      links?: { next?: string };
       meta?: { paging: { total?: number; nextCursor?: string } };
     },
     AppleClientError
@@ -23,28 +23,26 @@ export const linkageIds = Effect.fn(function* (
   const ids = new Set<string>();
   let total: number | undefined;
   let complete = false;
-  yield* Stream.runForEach(
-    pages,
-    Effect.fn(function* (page) {
-      const paging = page.meta?.paging;
-      total ??= paging?.total;
-      if (
-        !page.links ||
-        (paging?.nextCursor && !page.links.next) ||
-        (paging?.total !== undefined && paging.total !== total)
-      ) {
-        return yield* fail("Incomplete " + label + " list");
+  yield* Stream.runForEach(pages, (page) => {
+    const paging = page.meta?.paging;
+    const hasNext = (page.links?.next ?? "") !== "";
+    total ??= paging?.total;
+    if (
+      !page.links ||
+      ((paging?.nextCursor ?? "") !== "" && !hasNext) ||
+      (paging?.total !== undefined && paging.total !== total)
+    ) {
+      return fail("Incomplete " + label + " list");
+    }
+    complete = !hasNext;
+    for (const ref of page.data) {
+      if (ref?.type !== type || typeof ref.id !== "string" || !ref.id || ids.has(ref.id)) {
+        return fail("Invalid or duplicate " + label + " linkage");
       }
-      complete = !page.links.next;
-      for (const ref of page.data) {
-        if (ref?.type !== type || typeof ref.id !== "string" || !ref.id || ids.has(ref.id)) {
-          return yield* fail("Invalid or duplicate " + label + " linkage");
-        }
-        ids.add(ref.id);
-      }
-      return undefined;
-    }),
-  );
+      ids.add(ref.id);
+    }
+    return Effect.void;
+  });
   if (!complete || (total !== undefined && total !== ids.size)) {
     return yield* fail("Incomplete " + label + " list");
   }

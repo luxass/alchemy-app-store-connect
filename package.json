@@ -31,7 +31,7 @@
     "tag": "next"
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && tsc -p tsconfig.build.json",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run fmt:check",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
@@ -42,6 +42,9 @@
     "test": "vitest run",
     "generate": "node scripts/codegen/generate.ts",
     "generate:update": "node scripts/codegen/generate.ts --update"
+  },
+  "dependencies": {
+    "tough-cookie": "catalog:auth"
   },
   "devDependencies": {
     "@types/node": "catalog:types",
