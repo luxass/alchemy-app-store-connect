@@ -1,23 +1,24 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 
 import { Unowned } from "alchemy/AdoptPolicy";
 import { findProviderByType } from "alchemy/Provider";
-import { Effect, Redacted } from "effect";
+import { Effect } from "effect";
 import { test } from "vitest";
 
 import { AppleClient } from "../src/client.js";
 import * as Apple from "../src/index.js";
+import {
+  mockAppleFetch,
+  requestData,
+  testSigningKey,
+  type AppleResponder,
+} from "./helpers/apple-http.js";
 
 const run = Effect.runPromise;
 const credentials = {
   type: "individual" as const,
   keyId: "test",
-  privateKey: Redacted.make(
-    generateKeyPairSync("ec", { namedCurve: "prime256v1" })
-      .privateKey.export({ format: "pem", type: "pkcs8" })
-      .toString(),
-  ),
+  privateKey: testSigningKey().privateKey,
 };
 const context = {
   id: "test",
@@ -30,10 +31,10 @@ const context = {
   output: undefined,
   olds: undefined,
 };
-function fixture(name: string, fetcher: typeof fetch) {
+function fixture(name: string, fetcher: AppleResponder) {
   return run(
     findProviderByType("AppStoreConnect." + name).pipe(
-      Effect.provide(Apple.providers(new AppleClient(credentials, fetcher))),
+      Effect.provide(Apple.providers(new AppleClient(credentials, mockAppleFetch(fetcher)))),
     ),
   );
 }
@@ -73,16 +74,36 @@ const cases = [
   ],
 ] as const;
 
+interface LiveResource {
+  id: string;
+  type: string;
+  attributes: object;
+}
+
+function bundleWithCapabilities(live: LiveResource | undefined) {
+  const refs = live ? [{ type: live.type, id: live.id }] : [];
+  return Response.json({
+    data: [
+      {
+        type: "bundleIds",
+        id: "123",
+        relationships: { bundleIdCapabilities: { data: refs } },
+      },
+    ],
+    included: live ? [live] : [],
+  });
+}
+
 for (const [name, type, attributes, relationship, parent] of cases) {
   test(`${name}: create, refresh by pinned ID, no-op, explicit deletion`, async () => {
     const parentKey = relationship === "bundleId" ? "bundleId" : `${relationship}Id`;
     const news = relationship ? { ...attributes, [parentKey]: "123" } : attributes;
-    let live: { id: string; type: string; attributes: object } | undefined;
+    let live: LiveResource | undefined;
     const provider = await fixture(name, async (url, init) => {
       const { pathname, searchParams } = new URL(new Request(url).url);
       if (init?.method === "POST") {
         assert.equal(pathname, `/v1/${type}`);
-        assert.deepEqual(JSON.parse(await new Response(init.body).text()).data, {
+        assert.deepEqual(await requestData(init.body), {
           type,
           attributes,
           ...(relationship && {
@@ -102,17 +123,7 @@ for (const [name, type, attributes, relationship, parent] of cases) {
         assert.equal(pathname, "/v1/bundleIds");
         assert.equal(searchParams.get("filter[id]"), "123");
         assert.equal(searchParams.get("include"), type);
-        const refs = live ? [{ type, id: live.id }] : [];
-        return Response.json({
-          data: [
-            {
-              type: "bundleIds",
-              id: "123",
-              relationships: { bundleIdCapabilities: { data: refs } },
-            },
-          ],
-          included: live ? [live] : [],
-        });
+        return bundleWithCapabilities(live);
       }
       if (live) {
         assert.equal(pathname, `/v1/${type}/456`);
@@ -132,6 +143,30 @@ for (const [name, type, attributes, relationship, parent] of cases) {
   });
 }
 
+test("BundleId deletion reports Apple's conflict reason without exposing private data", async () => {
+  const reason = "The App ID cannot be deleted because it is in use by an app.";
+  const output = { id: "123", identifier: "dev.example.app" };
+  for (const [detail, expected] of [
+    [reason, `: ${reason}`],
+    ["Authorization: Bearer secret", ""],
+    [`${reason} user@example.test`, ""],
+    [`${reason}\nsecret`, ""],
+    [null, ""],
+  ] as const) {
+    const provider = await fixture("BundleId", () =>
+      Response.json(
+        {
+          errors: [{ code: "ENTITY_ERROR", title: "secret", detail }],
+        },
+        { status: 409 },
+      ),
+    );
+    await assert.rejects(run(provider.delete({ ...context, output })), {
+      message: `App Store Connect returned HTTP 409 (ENTITY_ERROR)${expected}`,
+    });
+  }
+});
+
 const app = {
   id: "1",
   type: "apps",
@@ -141,19 +176,19 @@ const group = { id: "2", type: "betaGroups", attributes: { name: "Beta", feedbac
 
 test("App supports read-only lookup and explicit adoption but never creates or deletes apps", async () => {
   const news = { bundleId: "dev.example.app" };
-  const provider = await fixture("App", async (_, init) => {
+  const provider = await fixture("App", (_, init) => {
     assert.equal(init?.method, "GET");
     return Response.json({ data: [app] });
   });
   const input = { ...context, news, olds: news };
   const output = { ...app.attributes, id: app.id };
   assert.deepEqual(await run(provider.lookup!(news)), output);
-  assert(Unowned.is(await run(provider.read!(input))));
-  await assert.rejects(run(provider.reconcile(input)), /Create the app/);
-  await assert.rejects(run(provider.delete({ ...input, output })), /does not support deleting/);
+  assert.ok(Unowned.is(await run(provider.read!(input))));
+  await assert.rejects(run(provider.reconcile(input)), /Create the app/u);
+  await assert.rejects(run(provider.delete({ ...input, output })), /does not support deleting/u);
   await assert.rejects(
     run(provider.diff!({ ...input, news: { bundleId: "another" }, output })),
-    /Cannot change/,
+    /Cannot change/u,
   );
 });
 
@@ -163,7 +198,7 @@ test("patch only the declared drift, preserving omitted fields and false values"
   const provider = await fixture("BetaGroup", async (url, init) => {
     assert.equal(init?.method, "PATCH");
     assert.equal(new URL(new Request(url).url).pathname, "/v1/betaGroups/2");
-    assert.deepEqual(JSON.parse(await new Response(init.body).text()).data, {
+    assert.deepEqual(await requestData(init.body), {
       type: "betaGroups",
       id: "2",
       attributes: { feedbackEnabled: false },
@@ -181,13 +216,13 @@ test("patch only the declared drift, preserving omitted fields and false values"
   );
   await assert.rejects(
     run(provider.reconcile({ ...input, news: { ...news, appId: "999" } })),
-    /parent/,
+    /parent/u,
   );
 });
 
 test("ambiguous matches, a lost pinned ID and a concurrent create do not trigger writes", async () => {
   const olds = { appId: "123", name: "Beta" };
-  const provider = await fixture("BetaGroup", async (url, init) => {
+  const provider = await fixture("BetaGroup", (url, init) => {
     assert.equal(init?.method, "GET");
     return new Request(url).url.endsWith("/gone")
       ? new Response(null, { status: 404 })
@@ -201,11 +236,11 @@ test("ambiguous matches, a lost pinned ID and a concurrent create do not trigger
         output: { ...group.attributes, id: "gone", appId: "123" },
       }),
     ),
-    /different Apple ID/,
+    /different Apple ID/u,
   );
-  await assert.rejects(run(provider.reconcile({ ...context, news: olds })), /already exists/);
-  const ambiguous = await fixture("BetaGroup", async () =>
+  await assert.rejects(run(provider.reconcile({ ...context, news: olds })), /already exists/u);
+  const ambiguous = await fixture("BetaGroup", () =>
     Response.json({ data: [group, { ...group, id: "3" }] }),
   );
-  await assert.rejects(run(ambiguous.read!({ ...context, olds })), /Ambiguous/);
+  await assert.rejects(run(ambiguous.read!({ ...context, olds })), /Ambiguous/u);
 });
