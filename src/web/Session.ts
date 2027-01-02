@@ -8,6 +8,7 @@ import type { AgreementsStatus } from "./Agreements.js";
 import type { AppTransferStatus } from "./AppTransfer.js";
 import type { AssignmentLookup, AssignmentProps, AssignmentSummary } from "./Assignments.js";
 import type { BusinessAgreement } from "./BusinessAgreements.js";
+import type { DestroyDeveloperKey } from "./DestroyDeveloperKey.js";
 import type { DomainProps, DomainRecord } from "./DomainGraph.js";
 import type {
   BundleRecord,
@@ -18,7 +19,7 @@ import type {
 import { WebFailure, webAccount, type AppProps, type AppRecord, type WebAccount } from "./Iris.js";
 import type { KeyProps } from "./KeyManagement.js";
 import type { KeyKind, KeyRecord } from "./Keys.js";
-import type { nativeOperations } from "./NativeSession.js";
+import type { NativeRequest, nativeOperations } from "./NativeSession.js";
 import type { WebRequest, WebResult } from "./Operations.js";
 import type { WebsitePushProps, WebsitePushRecord } from "./WebsitePushApi.js";
 
@@ -92,10 +93,12 @@ function send<T extends WebResult>(
 }
 
 export function webClient(options: WebOptions, native?: ReturnType<typeof nativeOperations>) {
-  const run = <T extends WebResult>(operation: WebRequest) =>
+  const run = <T extends WebResult>(operation: NativeRequest) =>
     Effect.tryPromise({
       try: async (signal) => {
         if (native) return (await native(operation, signal)) as T;
+        if (operation.operation === "destroyDeveloperKey" || operation.operation === "removeApp")
+          throw new WebFailure("App and key removal require native Apple login.");
         if (!options.providerId)
           throw new WebFailure(
             "Configure an AppStoreConnect profile or set APPLE_ACCOUNT and APPLE_PROVIDER_ID for private Apple resources.",
@@ -138,6 +141,8 @@ export function webClient(options: WebOptions, native?: ReturnType<typeof native
     getAppTransferStatus: (appId: string) =>
       run<AppTransferStatus>({ operation: "getAppTransferStatus", appId }),
     getApp: (id: string) => run<AppRecord>({ operation: "get", id }),
+    removeApp: (app: AppRecord, props: AppProps, createdByProviderId?: number) =>
+      run<boolean>({ operation: "removeApp", app, props, createdByProviderId }).pipe(Effect.asVoid),
     createApp: (props: AppProps) => run<AppRecord>({ operation: "create", props }),
     getServiceIdDomains: (serviceId: string) =>
       run<DomainRecord>({ operation: "getServiceIdDomains", serviceId }),
@@ -174,6 +179,8 @@ export function webClient(options: WebOptions, native?: ReturnType<typeof native
       ),
     createIdentifier: (kind: IdentifierKind, props: IdentifierProps) =>
       run<IdentifierRecord>({ operation: "createIdentifier", kind, props }),
+    destroyDeveloperKey: (request: Omit<DestroyDeveloperKey, "operation">) =>
+      run<boolean>({ ...request, operation: "destroyDeveloperKey" }).pipe(Effect.asVoid),
     listKeys,
     findKey: (kind: KeyKind, id: string) =>
       listKeys(kind).pipe(Effect.map((rows) => rows.find((row) => row.id === id))),

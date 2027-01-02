@@ -102,11 +102,11 @@ export const ApiKey = { lookup: lookupKey("apiKey") };
 
 export class Providers extends Provider.ProviderCollection<Providers>()("AppStoreConnect.Web") {}
 
-// Creation and adoption only. The public provider owns subsequent metadata changes.
+// Only creation records ownership. A lookup or adoption must never grant removal rights.
 export type App = Resource<
   "AppStoreConnect.Web.App",
   AppProps,
-  AppRecord,
+  AppRecord & { createdByProviderId?: number },
   never,
   Providers,
   Pick<AppProps, "bundleId">
@@ -145,7 +145,7 @@ const AppProvider = () =>
               const app = yield* client.getApp(output.id);
               if (app.bundleId !== output.bundleId || app.sku !== output.sku)
                 return yield* fail("Apple app identity changed.");
-              return app;
+              return { ...app, createdByProviderId: output.createdByProviderId };
             }
             const match = yield* client.findApp(olds.bundleId);
             return match ? Unowned(match) : undefined;
@@ -156,12 +156,17 @@ const AppProvider = () =>
             return { action: "noop" } as const;
           }),
           reconcile: Effect.fn(function* ({ news, olds, output }) {
-            if (!output) return yield* client.createApp(news);
+            if (!output) {
+              const app = yield* client.createApp(news);
+              return { ...app, createdByProviderId: client.providerId };
+            }
             yield* validateApp(news, output, olds);
             return output;
           }),
-          delete: () =>
-            fail("Web.App must be retained. Removing an app is a separate manual operation."),
+          delete: ({ olds, output, force }) =>
+            force
+              ? fail("Account-wide removal of App Store Connect apps is disabled.")
+              : client.removeApp(output, olds, output.createdByProviderId),
         }) satisfies Provider.ProviderServiceInput<App>,
     ),
   );

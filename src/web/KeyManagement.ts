@@ -22,7 +22,7 @@ export type KeyApproval = (
   destination?: string,
 ) => Promise<string>;
 
-function describe(props: KeyProps) {
+export function describeKey(props: KeyProps) {
   if (props.kind === "individualApiKey") {
     if (
       typeof props.userId !== "string" ||
@@ -71,7 +71,7 @@ export function keyManagement(
 ) {
   const attempted = new Set<string>();
   async function find(props: KeyProps): Promise<string | null> {
-    describe(props);
+    describeKey(props);
     if (props.kind === "individualApiKey") {
       const keys = (await api.individualKeys(props.userId)).filter((key) => key.isActive);
       if (keys.length === 0) return null;
@@ -114,7 +114,7 @@ export function keyManagement(
   async function create(props: KeyProps, signal?: AbortSignal) {
     if (!approve)
       throw new WebFailure("Key creation requires a separate login with --allow-key-creation.");
-    const description = describe(props);
+    const description = describeKey(props);
     const identity = props.kind === "individualApiKey" ? props.userId : props.name;
     const operation = `${props.kind}:${identity}`;
     if (attempted.has(operation))

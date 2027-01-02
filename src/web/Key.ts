@@ -21,7 +21,7 @@ export interface KeyAttributes {
   privateKeyPath?: string;
 }
 
-/** Retained Apple signing key. Only the authenticated transport handles the one-time private file. */
+/** Apple signing key, retained by default. Only the authenticated transport handles the one-time private file. */
 export type Key = Resource<
   "AppStoreConnect.Web.Key",
   KeyProps,
@@ -151,10 +151,27 @@ export const KeyProvider = () =>
           const privateKeyPath = yield* checkPrivateKeyFile(news, id);
           return { ...attributes, privateKeyPath };
         }),
-        delete: () =>
-          fail(
-            "Apple keys must be retained. Use a separate, confirmed revocation after migration.",
-          ),
+        delete: Effect.fn(function* ({ olds, output, force }) {
+          if (force || (olds.kind !== "apnsKey" && olds.kind !== "signInKey"))
+            return yield* fail("Only managed Developer keys support interactive removal.");
+          if (!output.privateKeyPath || !output.teamId || olds.privateKey?.type !== "file")
+            return yield* fail(
+              "Cannot revoke an adopted key or one without a managed file destination.",
+            );
+          const scope = identity(olds);
+          if (
+            scope.kind !== output.kind ||
+            scope.providerId !== output.providerId ||
+            scope.teamId !== output.teamId
+          )
+            return yield* fail("Apple key provider, team or kind changed.");
+          return yield* client.destroyDeveloperKey({
+            props: olds,
+            id: output.id,
+            directory: olds.privateKey.directory,
+            savedPath: output.privateKeyPath,
+          });
+        }),
       } satisfies Provider.ProviderServiceInput<Key>;
     }),
   );

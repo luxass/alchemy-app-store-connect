@@ -1,8 +1,16 @@
 import { AppleHttp } from "./AppleHttp.js";
 import { signIn, verifySession, type SecretPrompt } from "./AppleLogin.js";
 import { businessAgreements } from "./BusinessAgreements.js";
+import { destroyDeveloperKey, type DestroyDeveloperKey } from "./DestroyDeveloperKey.js";
 import { httpTransport } from "./HttpTransport.js";
-import { iris, webAccount, WebFailure, type WebAccount } from "./Iris.js";
+import {
+  iris,
+  webAccount,
+  WebFailure,
+  type AppProps,
+  type AppRecord,
+  type WebAccount,
+} from "./Iris.js";
 import { withNativeSession } from "./NativeSessionStore.js";
 import { webOperations, type Permissions, type WebRequest } from "./Operations.js";
 import { developerPortal, developerTeams } from "./Portal.js";
@@ -10,13 +18,24 @@ import { developerPortal, developerTeams } from "./Portal.js";
 export interface NativeOptions extends WebAccount {
   teamId?: string;
   /** Private writes are disabled unless separately allowed. Key creation always prompts. */
-  permissions?: Partial<Permissions>;
+  permissions?: Partial<Permissions> & { revokeDeveloperKeys?: boolean; removeApps?: boolean };
 }
 
 export interface ApplePrompts {
   secret: SecretPrompt;
   confirm(message: string): Promise<boolean>;
+  confirmRemoval(this: void, message: string): Promise<string>;
 }
+
+export type NativeRequest =
+  | WebRequest
+  | DestroyDeveloperKey
+  | {
+      operation: "removeApp";
+      app: AppRecord;
+      props: AppProps;
+      createdByProviderId?: number;
+    };
 
 export function nativeAccount(options: NativeOptions) {
   const account = webAccount(options);
@@ -84,9 +103,23 @@ export function nativeOperations(options: NativeOptions, prompts: ApplePrompts) 
     const connectOnly = webOperations(api, undefined, permissions, contracts.list, approve);
     let portal: ReturnType<typeof webOperations> | undefined;
     let keys: ReturnType<typeof webOperations> | undefined;
-    return async (request: WebRequest, signal: AbortSignal) => {
+    return async (request: NativeRequest, signal: AbortSignal) => {
       signal.throwIfAborted();
       const op = request.operation;
+      if (op === "removeApp") {
+        if (options.permissions?.removeApps !== true)
+          throw new WebFailure(
+            "Set login.permissions.removeApps to allow interactive app removal.",
+          );
+        await api.removeApp(
+          request.app,
+          request.props,
+          request.createdByProviderId,
+          prompts.confirmRemoval,
+          signal,
+        );
+        return true;
+      }
       if (
         op === "get" ||
         op === "find" ||
@@ -99,6 +132,21 @@ export function nativeOperations(options: NativeOptions, prompts: ApplePrompts) 
       )
         return connectOnly(request, teamId, signal);
       if (!teamId) throw new WebFailure("Set APPLE_TEAM_ID to the Developer Program team ID.");
+      if (op === "destroyDeveloperKey") {
+        if (options.permissions?.revokeDeveloperKeys !== true)
+          throw new WebFailure(
+            "Set login.permissions.revokeDeveloperKeys to allow interactive revocation.",
+          );
+        await destroyDeveloperKey(
+          transport,
+          account,
+          teamId,
+          request,
+          prompts.confirmRemoval,
+          signal,
+        );
+        return true;
+      }
       if (!portal || !keys) {
         const teams = await developerTeams(transport);
         if (teams.filter((team) => team.teamId === teamId).length !== 1)
@@ -138,7 +186,7 @@ export function nativeOperations(options: NativeOptions, prompts: ApplePrompts) 
   }
   let connection: ReturnType<typeof connect> | undefined;
   let queue = Promise.resolve();
-  return (request: WebRequest, signal: AbortSignal) => {
+  return (request: NativeRequest, signal: AbortSignal) => {
     const result = queue.then(async () => {
       signal.throwIfAborted();
       connection ??= connect();

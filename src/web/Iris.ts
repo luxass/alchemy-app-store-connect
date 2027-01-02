@@ -1,3 +1,4 @@
+import { checkAppAvailability, checkRemovalState } from "./AppRemoval.js";
 import { appTransferStatus } from "./AppTransfer.js";
 import type { AppleTransport } from "./Browser.js";
 
@@ -24,6 +25,7 @@ export interface AppRecord {
   sku: string;
   name: string;
   primaryLocale: string;
+  removed?: boolean;
 }
 
 export class WebFailure extends Error {}
@@ -77,13 +79,14 @@ function appRecord(value: unknown): AppRecord {
   const { type, id, attributes } = object(value);
   if (type !== "apps" || !/^\d+$/.test(field(id)))
     throw new WebFailure("Invalid Apple app identity.");
-  const { bundleId, sku, name, primaryLocale } = object(attributes);
+  const { bundleId, sku, name, primaryLocale, removed } = object(attributes);
   return {
     id: field(id),
     bundleId: field(bundleId),
     sku: field(sku),
     name: field(name),
     primaryLocale: field(primaryLocale),
+    ...(typeof removed === "boolean" && { removed }),
   };
 }
 
@@ -143,8 +146,12 @@ export function iris(browser: AppleTransport, account: WebAccount) {
     const { status, result } = await browser.call(`/iris/${version}/${path}`, method, body);
     if (status === 401 || status === 403)
       throw new WebFailure("Apple denied access. Check the session and role.");
-    if (status < 200 || status >= 300)
-      throw new WebFailure(`Apple web request failed (HTTP ${status}).`);
+    if (status < 200 || status >= 300) {
+      const resource = /^apps\/\d+\/(\w+)(?:\?|$)/u.exec(path)?.[1];
+      throw new WebFailure(
+        `Apple web request failed${resource ? " for " + resource : ""} (HTTP ${status}).`,
+      );
+    }
     return result;
   }
   async function find(bundleId: string) {
@@ -173,6 +180,66 @@ export function iris(browser: AppleTransport, account: WebAccount) {
     return app;
   }
   return {
+    async removeApp(
+      app: AppRecord,
+      props: AppProps,
+      createdByProviderId: number | undefined,
+      confirm: (message: string) => Promise<string>,
+      signal: AbortSignal,
+    ) {
+      if (
+        !/^\d+$/.test(field(app.id)) ||
+        app.bundleId !== props.bundleId ||
+        app.sku !== props.sku ||
+        (createdByProviderId !== undefined && createdByProviderId !== account.providerId)
+      )
+        throw new WebFailure("The app provider, bundle ID or SKU changed.");
+      const path = "apps/" + app.id;
+      const { data, included } = object(await call(path + "?include=displayableVersions"));
+      const live = appRecord(data);
+      if (
+        live.id !== app.id ||
+        live.bundleId !== app.bundleId ||
+        live.sku !== app.sku ||
+        live.removed === undefined
+      )
+        throw new WebFailure("Cannot verify app identity or removal status.");
+      if (live.removed) return;
+      if (createdByProviderId !== account.providerId)
+        throw new WebFailure(
+          "Remove adopted or previously untracked apps manually in App Store Connect.",
+        );
+      checkRemovalState(data, included);
+      await checkAppAvailability(await call(path + "/appAvailabilityV2"), (route) =>
+        call(route, "GET", undefined, "v2"),
+      );
+      signal.throwIfAborted();
+      const token = "REMOVE " + app.id;
+      const answer = await confirm(
+        `Remove ${JSON.stringify(live.name)} (${JSON.stringify(live.bundleId)}, provider ${account.providerId})? This releases the name, prevents SKU reuse and may prevent bundle ID reuse. Type ${token} to confirm:`,
+      );
+      signal.throwIfAborted();
+      if (answer !== token) throw new WebFailure("App removal not confirmed.");
+      if (attempted.has(token))
+        throw new WebFailure("Removal already attempted. Check App Store Connect.");
+      attempted.add(token);
+      try {
+        await call("apps/" + app.id, "PATCH", {
+          data: { type: "apps", id: app.id, attributes: { removed: true } },
+        });
+        const verified = await get(app.id);
+        if (
+          verified.bundleId !== app.bundleId ||
+          verified.sku !== app.sku ||
+          verified.removed !== true
+        )
+          throw new WebFailure("Apple did not confirm removal of the expected app.");
+      } catch {
+        throw new WebFailure(
+          "Could not confirm app removal. Check App Store Connect before retrying.",
+        );
+      }
+    },
     async getKeyPage(this: void, path: string) {
       if (!path.startsWith("apiKeys?")) throw new WebFailure("Expected a key collection.");
       return call(path);

@@ -75,6 +75,26 @@ export async function verifyKeyFile(directory: string, id: string, individual: b
   return file;
 }
 
+// Only remove the exact managed file inspected before interactive confirmation.
+export async function prepareKeyRemoval(directory: string, id: string, savedPath: string) {
+  const path = keyFilePath(normalizeKeyDirectory(directory), id, false);
+  if (path !== savedPath) throw new WebFailure("Managed private key destination changed.");
+  if (!(await inspectPath(path))) return undefined;
+  await verifyKeyFile(directory, id, false);
+  const original = await lstat(path);
+  return async () => {
+    await verifyKeyFile(directory, id, false);
+    const current = await lstat(path);
+    if (
+      original.dev !== current.dev ||
+      original.ino !== current.ino ||
+      original.ctimeMs !== current.ctimeMs
+    )
+      throw new WebFailure("Private key file changed during revocation. Check the file manually.");
+    await unlink(path);
+  };
+}
+
 // A failed validation or interrupted write must not discard a one-time response.
 // Publish the synced file by hard link so a concurrent file is never overwritten.
 export async function saveKey(

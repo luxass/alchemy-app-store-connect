@@ -267,7 +267,16 @@ const app =
   });
 ```
 
-An existing app requires explicit adoption. The web resource retains the app and pins its Apple ID. It cannot rename, release or delete the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
+An existing app requires explicit adoption. The web resource pins the Apple ID and retains the app by default. It cannot rename or release the app. Use the public provider for later metadata changes. If a create request fails, check App Store Connect before trying again.
+
+#### Remove an app or Developer key
+
+Use native Apple login. Set `login.permissions.removeApps` for apps or `login.permissions.revokeDeveloperKeys` for Developer keys. Apply `.pipe(Alchemy.RemovalPolicy.destroy())` only to the resources you intend to remove. Run a deployment to save the policy **before** running `alchemy destroy`. Without that deployment, Alchemy forgets retained resources without calling their delete hooks. Removing a declaration from a later deployment can also trigger deletion.
+
+- **App:** Type `REMOVE <app ID>` to confirm. Removal releases the name and prevents SKU reuse. If you uploaded a build, you cannot reuse the bundle ID. The provider checks ownership, review states, marketplace status and sales availability. It does not withdraw submissions or change availability. Apple can still refuse removal. See [Apple’s requirements](https://developer.apple.com/help/app-store-connect/create-an-app-record/remove-an-app/). Remove adopted or older untracked apps manually.
+- **APNs or Sign in with Apple key:** Type `REVOKE <key ID>` to revoke the managed key permanently and remove its local file after verification. If the key is already absent, type `UNLINK <key ID>` to delete the remaining file. Check the path first. Adopted keys and App Store Connect API keys do not support this operation.
+
+These operations require interactive confirmation even with `--yes`. The browser socket cannot issue them. Alchemy can delete independent resources concurrently. If a step fails, inspect Apple and local state before retrying. Do not assume earlier deletions rolled back.
 
 ### App transfer status
 
@@ -428,7 +437,7 @@ In the second terminal, run the printed socket export. Set `APPLE_ACCOUNT`, `APP
 
 Apple allows one download for team, APNs and Sign in with Apple keys. The login process saves `AuthKey_<ID>.p8`. Individual keys are generated locally and saved as `ApiKey_<ID>.p8` before registering the public key. Files use mode `0600` and existing files are never overwritten. Back up the file securely. If a request fails, inspect the directory and Apple's key list before retrying. Apple may already have created the key. If the directory contains a `.p8.pending` file, keep it private for recovery. It may contain an incomplete or invalid response. Do not use it as a verified key.
 
-Changing a key's scope or replacing a missing key requires manual review. Removing it from the stack retains it. Revoke a key only after migrating its consumers.
+Changing a key's scope or replacing a missing key requires manual review. Removing it from the stack retains it by default. Revoke a key only after migrating its consumers. See [Remove an app or Developer key](#remove-an-app-or-developer-key) for explicit removal.
 
 #### Key metadata and interactive commands
 

@@ -381,21 +381,32 @@ export async function createDeveloperKey(
   return id;
 }
 
+// Check the complete team list, not just keys matching a service or display name.
+export async function managedKeyPresent(portal: Portal, props: DeveloperKeyProps, id: string) {
+  keyId(id);
+  const rows = await keySummaries(portal);
+  const match = rows.find((row) => row.keyId === id);
+  if (rows.some((row) => row.keyId !== id && text(row.keyName) === props.name))
+    throw new WebFailure("A different key has the managed key name. Check the Developer Portal.");
+  if (!match) return false;
+  if (text(match.keyName) !== props.name) throw new WebFailure("The managed key name changed.");
+  await developerKeyDetail(portal, props, id);
+  return true;
+}
+
 export async function revokeDeveloperKey(
   portal: Portal,
-  kind: "apnsKey" | "signInKey",
+  target: DeveloperKeyProps | "apnsKey" | "signInKey",
   id: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const serviceId = developerService(portal, kind);
-  const detail = await keyDetail(portal, id);
-  const targets = keyServices(detail);
-  if (targets.length !== 1 || targets[0]?.id !== serviceId) {
-    throw new WebFailure("Only a key dedicated to the selected service can be revoked.");
-  }
-  if (detail.canRevoke !== true)
+  const { key } = await developerKeyDetail(portal, target, id);
+  if (key.canRevoke !== true)
     throw new WebFailure("Apple does not allow this account to revoke the key.");
-  if (!(await keySummaries(portal)).some((key) => key.keyId === id))
-    throw new WebFailure("Key no longer listed.");
+  const match = (await keySummaries(portal)).find((row) => row.keyId === id);
+  if (!match || (typeof target !== "string" && text(match.keyName) !== target.name))
+    throw new WebFailure("Key no longer listed or renamed.");
+  signal?.throwIfAborted();
   try {
     const response = record(await portal.legacy("/account/auth/key/revoke", { keyId: id }));
     if (response.resultCode !== 0) throw new WebFailure("Invalid revocation response.");

@@ -78,6 +78,26 @@ export async function connectRequest(
     body: JSON.stringify(body),
   });
   const status = response.status;
+  // Only the primary availability lookup can mean “not configured”. A bare
+  // 404 or a missing related collection must still block removal.
+  if (
+    send &&
+    method === "GET" &&
+    status === 404 &&
+    /^\/iris\/v1\/apps\/\d+\/appAvailabilityV2$/u.test(path)
+  ) {
+    const error = (await response.json().catch(() => null)) as {
+      errors?: { status?: string; code?: string }[];
+    } | null;
+    if (
+      error &&
+      !Object.hasOwn(error, "data") &&
+      Array.isArray(error.errors) &&
+      error.errors.length > 0 &&
+      error.errors.every((e) => e?.code === "NOT_FOUND" && e.status === "404")
+    )
+      return { status: 200, result: { data: null } };
+  }
   if (!response.ok || status === 204) return { status };
   if (method === "PATCH" || ((individual || business) && method === "POST")) return { status };
   const result = (await response.json()) as {

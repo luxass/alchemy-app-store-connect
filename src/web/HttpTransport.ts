@@ -16,6 +16,7 @@ function isConnectPath(path: string) {
   if (new URL(connect + path).pathname !== route) return false;
   return (
     path === "/olympus/v1/session" ||
+    /^\/iris\/v2\/appAvailabilities\/[\w-]+\/territoryAvailabilities$/u.test(route) ||
     path === "/olympus/v1/contractMessages" ||
     /^\/iris\/v[12]\/(?:apps|users|apiKeys)(?:\/|$)/u.test(route) ||
     /^\/WebObjects\/iTunesConnect\.woa\/ra\/v1\/contentProviders\/[A-Za-z0-9_-]+\//u.test(route)

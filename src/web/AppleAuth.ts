@@ -52,6 +52,7 @@ export function applePrompts(interaction?: Interaction["Service"]): ApplePrompts
       Effect.runPromise(terminal().password({ message })).catch(() => {
         throw new WebFailure("Apple sign-in needs an interactive terminal.");
       }),
+    confirmRemoval: (message) => Effect.runPromise(terminal().text({ message })).catch(() => ""),
     confirm: (message) =>
       Effect.runPromise(terminal().confirm({ message, initialValue: false })).catch(() => false),
   };
