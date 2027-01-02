@@ -1,7 +1,7 @@
-import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 
 import { Redacted } from "effect";
+import { expect } from "vitest";
 
 export function testSigningKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -19,8 +19,9 @@ export function mockAppleFetch(respond: AppleResponder): typeof fetch {
 
 export async function requestData(body: RequestInit["body"]) {
   const document: unknown = await new Response(body).json();
-  assert.ok(document !== null && typeof document === "object" && "data" in document);
+  if (document === null || typeof document !== "object" || !("data" in document))
+    expect.fail("Expected a JSON:API document with data");
   const { data } = document;
-  assert.ok(data !== null && typeof data === "object");
+  if (data === null || typeof data !== "object") expect.fail("Expected a JSON:API resource");
   return data;
 }

@@ -1,12 +1,10 @@
-import assert from "node:assert/strict";
-
 import { inMemoryState } from "alchemy";
 import { AdoptPolicy } from "alchemy/AdoptPolicy";
 import { apply } from "alchemy/Apply";
 import * as Plan from "alchemy/Plan";
 import * as Stack from "alchemy/Stack";
 import { Effect } from "effect";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import * as Apple from "../src/index.js";
 import { requestData, testSigningKey } from "./helpers/apple-http.js";
@@ -48,7 +46,7 @@ test("Alchemy plans and applies a TestFlight group without owning the app", asyn
     }
     if (pathname === "/v1/apps/123/betaGroups") return Response.json({ data: [] });
     if (pathname === "/v1/betaGroups" && init?.method === "POST") {
-      const data = await requestData(init.body);
+      const data = await requestData(init?.body);
       writes.push(data);
       return Response.json({ data: { ...data, id: "group-1" } }, { status: 201 });
     }
@@ -57,20 +55,20 @@ test("Alchemy plans and applies a TestFlight group without owning the app", asyn
 
   const deploy = Effect.gen(function* () {
     const stack = yield* testStack();
-    assert.deepEqual(Object.keys(stack.resources), ["Beta"]);
-    assert.equal(stack.resources.Beta?.RemovalPolicy, "retain");
+    expect(Object.keys(stack.resources)).toStrictEqual(["Beta"]);
+    expect(stack.resources.Beta?.RemovalPolicy).toBe("retain");
     const plan = yield* Effect.provide(Plan.make(stack), stack.services);
-    assert.equal(writes.length, 0);
+    expect(writes).toHaveLength(0);
     const output = yield* Effect.provide(apply(plan), stack.services);
     const next = yield* Effect.provide(Plan.make(stack), stack.services);
-    assert.equal(next.resources.Beta?.action, "noop");
+    expect(next.resources.Beta?.action).toBe("noop");
     const destroy = yield* Effect.provide(Plan.destroy(stack), stack.services);
     yield* Effect.provide(apply(destroy), stack.services);
     return output;
   });
   const result = await Effect.runPromise(deploy.pipe(Effect.provide(engine), Effect.scoped));
-  assert.deepEqual(result, { groupId: "group-1" });
-  assert.deepEqual(writes, [
+  expect(result).toStrictEqual({ groupId: "group-1" });
+  expect(writes).toStrictEqual([
     {
       type: "betaGroups",
       attributes: { name: "External" },
@@ -118,10 +116,10 @@ test("Alchemy requires explicit adoption before patching an existing group", asy
       data: { ...group, attributes: { name: "External", feedbackEnabled: false } },
     });
   });
-  await assert.rejects(deployExistingGroup(false), /Cannot adopt/u);
-  assert.deepEqual(writes, []);
-  assert.deepEqual(await deployExistingGroup(true), { id: "42" });
-  assert.deepEqual(writes, [
+  await expect(deployExistingGroup(false)).rejects.toThrow(/Cannot adopt/u);
+  expect(writes).toStrictEqual([]);
+  expect(await deployExistingGroup(true)).toStrictEqual({ id: "42" });
+  expect(writes).toStrictEqual([
     [
       "PATCH",
       "/v1/betaGroups/42",
