@@ -2,7 +2,7 @@
 
 Manage App Store Connect and Apple Developer resources with [Alchemy](https://alchemy.run) v2. Define bundle IDs, TestFlight groups, subscriptions and App Store metadata in TypeScript. Preview changes before you deploy them.
 
-**Beta.** One stack can use both the public App Store Connect API and [Apple Account resources](#apple-account-resources). Apple Account sign-in uses unofficial endpoints that Apple can change without notice. Neither workflow requires the App Store Connect CLI (`asc`) or Fastlane.
+**Beta.** One stack can use both the public App Store Connect API and [Apple Account resources](#apple-account-resources). Apple Account sign-in uses unofficial endpoints that Apple can change without notice.
 
 ## Table of contents
 
