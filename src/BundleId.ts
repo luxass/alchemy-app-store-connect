@@ -43,11 +43,22 @@ const findBundle = Effect.fn(function* (client: AppleClient, { identifier }: Bun
   return bundle ? yield* toAttributes(bundle) : undefined;
 });
 
-const checkBundle = Effect.fn(function* (props: BundleIdProps, output?: BundleIdAttributes) {
+const checkBundle = Effect.fn(function* (
+  props: BundleIdProps,
+  output?: BundleIdAttributes,
+  olds?: BundleIdProps,
+) {
   if (!props.identifier || !props.name || !props.platform)
     return yield* fail("BundleId requires identifier, name and platform");
   if (!output) return undefined;
-  for (const key of ["identifier", "platform", "seedId"] as const) {
+  // Apple returns UNIVERSAL even when the create request specifies IOS or MAC_OS.
+  // Check input edits separately because both requests can produce the same output.
+  const platformChanged = olds !== undefined && olds.platform !== props.platform;
+  const normalized =
+    output.platform === "UNIVERSAL" && (props.platform === "IOS" || props.platform === "MAC_OS");
+  if (platformChanged || (!normalized && props.platform !== output.platform))
+    return yield* fail("Cannot change BundleId.platform");
+  for (const key of ["identifier", "seedId"] as const) {
     if (props[key] !== undefined && props[key] !== output[key]) {
       return yield* fail("Cannot change BundleId." + key);
     }
@@ -76,14 +87,14 @@ export const BundleIdProvider = () =>
             if (output) return yield* fail("BundleId now has a different Apple ID");
             return Unowned(match);
           }),
-          diff: Effect.fn(function* ({ news, output }) {
+          diff: Effect.fn(function* ({ news, output, olds }) {
             if (!isResolved(news)) return undefined;
-            yield* checkBundle(news, output);
+            yield* checkBundle(news, output, olds);
             if (output) return { action: news.name === output.name ? "noop" : "update" } as const;
             return undefined;
           }),
-          reconcile: Effect.fn(function* ({ news, output }) {
-            yield* checkBundle(news, output);
+          reconcile: Effect.fn(function* ({ news, output, olds }) {
+            yield* checkBundle(news, output, olds);
             if (!output) {
               if (yield* findBundle(client, news))
                 return yield* fail("BundleId already exists; review the plan and adopt it");
